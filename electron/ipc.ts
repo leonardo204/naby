@@ -30,6 +30,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   nativeImage,
@@ -38,6 +39,7 @@ import {
   type IpcMainInvokeEvent,
   type OpenDialogOptions,
 } from 'electron';
+import { describeCopiedFiles, readCopiedFilePaths } from './clipboard-file-paths.js';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { stat } from 'node:fs/promises';
@@ -320,6 +322,32 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
       }
     });
   }
+
+  // -- clipboard: files a file manager copied ------------------------------
+  //
+  // SYNCHRONOUS on purpose (specs/chat-file-attachments.md §3.1): the composer's
+  // paste handler must decide on the spot whether to take the paste over (copied
+  // files → chips) or let the text paste natively, keeping undo. Reading a few
+  // clipboard formats and stat-ing the paths takes milliseconds. Same frame check
+  // as every invoke channel.
+  const CLIPBOARD_FILES = 'clipboard:copied-files';
+  ipcMain.on(CLIPBOARD_FILES, (event) => {
+    try {
+      if (!isAllowedFrame(event as unknown as IpcMainInvokeEvent, deps.allowedOrigin)) {
+        log(`[ipc] REFUSED ${CLIPBOARD_FILES} from a frame outside ${deps.allowedOrigin}`);
+        event.returnValue = [];
+        return;
+      }
+      const files = describeCopiedFiles(readCopiedFilePaths(clipboard));
+      // Only when the fallback found something: the event lacked the files and
+      // the clipboard had them (specs/chat-file-attachments.md §3.1).
+      if (files.length > 0) log(`[clipboard] copied files taken from the system clipboard: ${files.length}`);
+      event.returnValue = files;
+    } catch {
+      event.returnValue = [];
+    }
+  });
+  const disposeClipboardFiles = () => ipcMain.removeAllListeners(CLIPBOARD_FILES);
 
   // -- credentials ---------------------------------------------------------
 
@@ -719,6 +747,7 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
   return () => {
     unsubscribe?.();
     for (const channel of CHANNELS) ipcMain.removeHandler(channel);
+    disposeClipboardFiles();
   };
 }
 

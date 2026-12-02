@@ -2,11 +2,11 @@
 id: cross-project-context
 title: 다른 프로젝트의 컨텍스트 가져오기 — 탭에 묻기와 읽기 전용 열람
 type: design
-version: 0.4.1
+version: 0.4.2
 status: review
 scope: 나비가 지금 프로젝트의 대화에서 다른 프로젝트의 컨텍스트를 도구로 가져오는 기능. (1) 다른 프로젝트의 열린 탭에 요청을 보내 답을 받는다(세션 간 요청을 프로젝트 밖으로 넓힌다). (2) 다른 프로젝트 폴더의 파일과 git 기록을 읽기 전용으로 본다. 범위 규칙(같은 그룹 프로젝트는 나비가 알고 있되, 어느 프로젝트든 내용을 가져올 때는 사용자 승인), 승인 카드, 출처 표시, 쓰기 금지를 다룬다. 프로젝트 요약 읽기(탭이 닫혔을 때의 대화·기억 요약)는 다음 단계로 미룬다.
-related: [cross-session-messaging, project-groups, multi-agent-chat, naby-activity-log]
-updated: 2026-11-05
+related: [cross-session-messaging, project-groups, multi-agent-chat, naby-activity-log, chat-file-attachments]
+updated: 2026-12-02
 ---
 
 # 다른 프로젝트의 컨텍스트 가져오기

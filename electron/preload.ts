@@ -462,4 +462,16 @@ contextBridge.exposeInMainWorld('naby', {
    *  to `webUtils.getPathForFile`; it reveals only the path of a file the user just
    *  chose to drop, nothing it can enumerate on its own. */
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
+  /** The files Finder / Explorer copied, read from the system clipboard by the
+   *  main process — a paste event does not carry them unless they are images
+   *  (specs/chat-file-attachments.md §3.1). Synchronous so the paste handler can
+   *  decide on the spot; [] when nothing was copied as files. */
+  copiedFiles: (): Array<{ path: string; size?: number; modified?: number; folder?: boolean }> => {
+    try {
+      const v: unknown = ipcRenderer.sendSync('clipboard:copied-files');
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  },
 });
