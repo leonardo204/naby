@@ -44,11 +44,22 @@ export type ParticipantProfile = {
   /** The permission tier (§8.14, MAC-M7). Absent on a participant saved before
    *  tiers existed — read it through `participantPermissionOf`, never directly. */
   permission?: ParticipantPermission;
+  /** WHO RUNS this participant's speech (specs/agy-subagent.md §4.3). Absent =
+   *  naby's own engine. `agy` = the user's Antigravity CLI over ACP; `model` is
+   *  an agy model id (`gemini-4-hydrogen-high`), absent = agy's default. */
+  runner?: ParticipantRunner;
   params?: { temperature?: number; maxOutputTokens?: number };
   origin?: { format: string; importedAt: number; sourceHash: string; sourceName?: string };
   /** The imported original and any field naby does not understand. */
   extensions?: Record<string, unknown>;
 };
+
+export type ParticipantRunner = { kind: 'agy'; model?: string };
+
+/** The runner of a participant, `undefined` for naby's own engine. */
+export function participantRunnerOf(profile: Pick<ParticipantProfile, 'runner'> | undefined): ParticipantRunner | undefined {
+  return profile?.runner?.kind === 'agy' ? profile.runner : undefined;
+}
 
 export type KnowledgeItem = {
   id: string;
@@ -479,6 +490,16 @@ export function parseParticipantProfile(json: unknown): ParticipantProfile {
   // -- permission (§8.14 R10.4)
   if (json.permission !== undefined && json.permission !== null) {
     profile.permission = parsePermission(json.permission);
+  }
+
+  // -- runner (agy-subagent §4.3)
+  if (json.runner !== undefined && json.runner !== null) {
+    const r = json.runner;
+    if (!isPlainObject(r) || r.kind !== 'agy') throw new Error("participant profile: runner must be {kind: 'agy', model?}");
+    if (r.model !== undefined && r.model !== null && (typeof r.model !== 'string' || !/^[\w.:-]{1,80}$/.test(r.model))) {
+      throw new Error('participant profile: runner.model must be an agy model id');
+    }
+    profile.runner = { kind: 'agy', ...(typeof r.model === 'string' && r.model ? { model: r.model } : {}) };
   }
 
   // -- params

@@ -2,11 +2,11 @@
 id: multi-agent-chat
 title: 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자 (요구사항 검토 리포트)
 type: design
-version: 0.8.2
+version: 0.8.3
 status: review
 scope: 한 대화 세션에 나비 외의 대화형 에이전트(참가자)를 여럿 두는 기능. 나비가 기본 참가자이자 관리자다. 사용자의 질의를 나비가 확인해 참가자에게 위임하고, 위임받은 참가자가 채팅에 직접 답한다. 에이전트 간 대화는 나비와 참가자 사이로 한정한다. 참가자 명세(지식·지시·가드레일·외부 자원·스킬), 사용자 추가와 외부 정의 가져오기·변환, 다중 참가자 대화의 UI/UX와 관리를 다룬다. §1~§6은 요구사항과 결정(2026-10-16 승인), §8은 설계다. 가져오기 어댑터는 agent-import-adapters, 룩앤필은 shell-look-and-feel이 맡는다. 나비의 학습·신뢰 지표는 persona-agent와 butterfly-trust-meter가, 단일 에이전트 내보내기·가져오기 형식은 agent-export가 그대로 맡는다.
-related: [agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments]
-updated: 2026-12-02
+related: [agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments, agy-subagent]
+updated: 2026-12-03
 ---
 
 # 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자
@@ -391,6 +391,8 @@ END                                               // 스트림 result, 활동 �
 **멘션 파서** `parseMentions(text, registeredNames): string[]`(`RT/participants.ts`). 규칙: `@name`은 등록 참가자 이름과 정확히(대소문자 구분 없이) 일치할 때만 멘션이다. 파일 경로(`@/path`, `@./`)와 하네스 서브에이전트는 기존 `parseAgentAddress`·`slashCommands.ts` 규칙대로 뒤에 처리된다. 이것이 persona-agent §5 "줄 맨 앞 하나"의 개정이다. 참가자 발언 안의 `@다른참가자`는 RETURN에서 **텍스트는 남기고 효력만 없앤다**(취소선은 UI 표식).
 
 ### 8.3 참가자 발언의 실행 (`runTurn` 호출 규약)
+
+> **2026-12-03 참조**: 참가자 실행기를 Antigravity CLI로 바꾸는 경우(`runner: 'agy'`)는 [agy-subagent](agy-subagent.md) §4.3이 맡는다. 라운드 루프·기록 뷰·학습 격리는 이 절을 그대로 따르고, 실행 부분만 다르다.
 
 `PARTICIPANT_SPEAK(t)`는 `naby.ts`가 나비 턴을 조립하는 자리(`turnSystem` 약 1929행, `agentAllowedTools` 약 1654행, `runTurn` 호출 약 2810행)를 **참가자용으로 분기**한다. 사용자의 `@참가자`는 기존 `parseAgentAddress`→`getAgentByName`→`routedAgent` 경로(약 1110행)에 **닿기 전에** 라운드 모듈이 가로챈다. 참가자 이름이 `routedAgent`가 되면 `growthSubject`·체크인·`naby_remember` 싱크가 참가자 기준으로 돌기 때문이다. 분기는 함수 하나 `buildParticipantTurn(t, ctx): RunTurnOptions 부분`으로 모은다.
 

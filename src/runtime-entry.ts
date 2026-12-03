@@ -604,6 +604,7 @@ export {
   isApprovedTool,
   participantCallPlan,
   participantPermissionOf,
+  participantRunnerOf,
   PARTICIPANT_MAX_APPROVED_TOOLS,
   withApprovedTool,
   PARTICIPANT_PERMISSION_LEVELS,
@@ -611,6 +612,7 @@ export {
   toolTierOf,
   type ParticipantApproval,
   type ParticipantPermission,
+  type ParticipantRunner,
   type ParticipantPermissionLevel,
   type ToolTier,
   type KnowledgeItem,
@@ -1102,6 +1104,21 @@ export {
 } from './engines/error-codes.js';
 
 // The DEV engine (design §3.3). Exporting the class is safe even though the
+// Antigravity CLI as a participant's runner (specs/agy-subagent.md). Launches
+// the user's own `agy acp` — never a main engine, never a one-shot LLM call.
+export {
+  AGY_PROVIDER_ID,
+  AgyAcpEngine,
+  agyDefaultPaths,
+  agyGateCall,
+  agyLogFile,
+  findAgyBinary,
+  probeAgy,
+  shutdownAgy,
+  testAgy,
+} from './engines/agy.js';
+export type { AgyModel, AgyStatus, AgyStepResult, AgyTestResult } from './engines/agy.js';
+
 // Agent SDK is excluded from packaged builds: this module imports the SDK
 // LAZILY, by a runtime-resolved specifier, so nothing about it is bundled here
 // and constructing the engine never loads it. See the header of

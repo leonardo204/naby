@@ -289,6 +289,11 @@ export type RuntimeMessage =
       toolCallId: string;
       toolName: string; // BARE name — see the note above
       output: ToolOutput;
+      /** On the result of a call that SPAWNED a subagent: the model the backend
+       *  reported the subagent ran on (`subagent_model`), so a reloaded transcript
+       *  still labels the block (subagent-delegation §4.3). Display only — never
+       *  replayed to a model. */
+      subagentModel?: string;
     };
 
 // ---------------------------------------------------------------------------

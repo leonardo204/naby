@@ -250,12 +250,19 @@ async function checkRuntimeLogging(): Promise<void> {
 
   // (e) OBSERVATIONAL. The transcript is what replays on the next turn and on
   // the OTHER engine; a model label is not something the user or the model said.
+  // So it mints no message and never reaches what an engine replays (a row's
+  // `content`, a tool row's `output`). Since 2026-12-03 it IS kept on the
+  // spawning call's result row as display-only `subagentModel`, so a reloaded
+  // transcript still labels the block — that field is never rendered to a model.
   const messages = store.getMessages(session.sessionId);
-  const leaked = messages.filter((m) => JSON.stringify(m).includes('claude-haiku-4-5'));
+  const replayed = (m: (typeof messages)[number]) =>
+    m.role === 'tool' ? JSON.stringify(m.output) : JSON.stringify({ ...m, turn: undefined });
+  const leaked = messages.filter((m) => replayed(m).includes('claude-haiku-4-5'));
+  const labelled = messages.filter((m) => m.role === 'tool' && m.subagentModel === 'claude-haiku-4-5');
   record(
-    '(e) nothing about it enters the transcript — it mints no message',
-    leaked.length === 0,
-    `${messages.length} stored messages, ${leaked.length} mentioning the subagent model`,
+    '(e) nothing about it enters what replays — it mints no message; the spawning result carries it for display only',
+    leaked.length === 0 && labelled.length === 1,
+    `${messages.length} stored messages, ${leaked.length} replaying the subagent model, ${labelled.length} labelled for display`,
   );
 }
 

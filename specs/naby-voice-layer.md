@@ -1,7 +1,7 @@
 ---
 id: naby-voice-layer
 type: design
-version: 0.4.0
+version: 0.4.1
 status: active
 scope: 나비 레이어 — 모델 응답을 사용자에게 내보내기 전에 나비가 한 번 더 가공하는 층
 related:
@@ -15,7 +15,7 @@ related:
   - naby-activity-log
   - settings-ia-reorg
   - telegram-chat
-updated: 2026-10-02
+updated: 2026-12-03
 ---
 
 # 나비 레이어 (P3-M14)
@@ -168,6 +168,7 @@ updated: 2026-10-02
 | 턴 루프의 한 칸 지연과 심 호출 | `src/runtime/session.ts` | `VoicePort` 선택적 주입 |
 | 모델 호출·마커 보존·상한·로그·누계 | `shell/.../server/lib/voice.ts` | 턴당 1개 인스턴스 |
 | 백엔드 선택 | `lib/reflection.ts`의 `resolveJudgeBackend` 재사용 | 사본 금지 |
+| 엔진이 Claude(구독)이고 프로바이더를 따로 고르지 않았을 때 | 구독으로 돈다(`selectedJudgeProviderId`가 `dev-claude`를 돌려준다, 2026-12-03) | 저장된 첫 키로 가지 않는다. 현장 사례: 없어진 Azure 호스트로 가서 매 턴 ENOTFOUND |
 
 `runTurn`은 쓰지 않는다. 재작성 호출은 대화 기록과 사용량에 남지 않아야 한다. 회고 판정자·인계 요약과 같은 형태로 `engine.run`을 도구 없이 부른다.
 

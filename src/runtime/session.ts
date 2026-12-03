@@ -685,6 +685,9 @@ export async function runTurn(opts: RunTurnOptions): Promise<EngineEvent[]> {
   // Turn-scoped, so it cannot grow or leak across turns.
   const subagentTypeByCall = new Map<string, string>();
 
+  // The model each delegated run reported (`subagent_model`), by the id of the
+  // call that spawned it — written onto that call's result row below.
+  const subagentModelByCall = new Map<string, string>();
   const closeCall = (toolCallId: string, output: ToolOutput): void => {
     const toolName = pending.get(toolCallId);
     if (toolName === undefined) return; // already closed
@@ -692,11 +695,13 @@ export async function runTurn(opts: RunTurnOptions): Promise<EngineEvent[]> {
     // `toolName` is carried explicitly (contract §6): a persisted tool result
     // must be replayable as a REAL tool message even when its originating call
     // was written by an earlier turn, an earlier process, or another engine.
+    const subagentModel = subagentModelByCall.get(toolCallId);
     store.appendMessage(sessionId, {
       role: 'tool',
       toolCallId,
       toolName,
       output,
+      ...(subagentModel ? { subagentModel } : {}),
     });
   };
 
@@ -923,6 +928,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<EngineEvent[]> {
           logActivity('thinking', { ...activity, text: ev.text });
         }
       } else if (ev.kind === 'subagent_model') {
+        subagentModelByCall.set(ev.agentToolCallId, ev.model);
         // OBSERVATIONAL, like `harness` and `rate_limit`: forwarded above for
         // display, written to the log here, and given NO store branch on purpose —
         // it mints no RuntimeMessage and is not part of the replayed transcript

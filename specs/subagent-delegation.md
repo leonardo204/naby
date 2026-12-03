@@ -1,7 +1,7 @@
 ---
 id: subagent-delegation
 type: design
-version: 0.1.5
+version: 0.1.7
 status: draft
 scope: 값싼 내장 서브에이전트(탐색 haiku·구현 sonnet)와 위임 정책으로 메인 대화 기록을 작게 유지하는 것, 서브에이전트가 실제로 쓴 모델을 보이게 하는 것, 엔진 동작을 바꾸는 환경변수를 드러내는 것
 related:
@@ -15,12 +15,15 @@ related:
   - claude-multi-account
   - phase-3-persona-agent
   - settings-ia-reorg
-updated: 2026-10-19
+  - agy-subagent
+updated: 2026-12-03
 ---
 
 # 서브에이전트 위임과 모델 관측
 
 > **2026-10-16 참조([multi-agent-chat](multi-agent-chat.md) §2·§8.9)**: 참가자 위임은 이 문서의 위임과 **다른 계약**이다. 서브에이전트는 결론만 돌려주고 부모가 말하지만, 참가자는 채팅에 직접 답한다. 참가자 턴에는 `naby_delegate`·`Task`가 들어가지 않는다.
+
+> **2026-12-03 참조([agy-subagent](agy-subagent.md))**: Antigravity CLI는 참가자 실행기로만 쓴다. 이 문서의 위임(결론만 돌려받는 서브에이전트)에 agy를 붙이는 것은 그 문서 §9의 2차 항목이다.
 
 ## 1. 문제
 
@@ -109,6 +112,7 @@ v0.1.1에서 문장 하나가 더 붙었다. 서브에이전트는 이 대화보
 - 런타임 `runTurn`이 이 이벤트를 활동 로그에 `subagent_model` 종류로 남긴다. 페이로드는 `sessionId`, `agentToolCallId`, `model`, 알 수 있으면 `agentType`이다. [naby-activity-log](naby-activity-log.md) §3.1 표에 한 줄이 늘어난다(가산 개정 v0.1.1).
 - 셸은 SDK 모양 이벤트로 전달한다. `{ type: 'subagent_model', session_id, agent_tool_call_id, model }`이다.
 - 클라이언트는 `SubagentTask`와 `SubagentGroup`에 `model?`을 더하고, 블록 제목을 `Subagent · explorer · haiku`처럼 쓴다. 모델 id는 아는 등급이면 등급 이름으로, 모르면 id 그대로 보인다. 블록을 만든 `Task` 호출이 항상 서브에이전트의 첫 메시지보다 앞서므로 블록 없이 도착하는 이벤트는 없다. 그래도 도착하면 버린다.
+- **다시 열어도 남긴다(2026-12-03, 사용자 요청 "sub-agent 수행 시 어떤 모델로 수행되는지 보여지면 좋겠습니다").** 전에는 이 표시가 실시간 스트림에만 있어서 세션을 다시 열면 사라졌다. 이제 `runTurn`이 받은 모델을 그 위임을 시작한 호출의 결과 행에 `subagentModel`로 적는다. 화면 표시용 필드라 엔진이 다시 보내는 `content`·`output`에는 들어가지 않고, 새 메시지도 만들지 않는다(`spike-subagent-model-event` (e)). 대화 기록을 읽을 때 그 값을 호출에 붙이고, 블록은 실시간 이벤트가 없으면 이 값을 쓴다. 결과가 먼저 돌아오는 백그라운드 위임은 모델이 결과보다 늦게 와서 남지 않는다.
 
 이것이 원칙 2의 구현이다. `_FORCE`가 걸려 있거나 SDK를 올려 순서가 바뀌면 제목의 모델이 달라져 보인다.
 

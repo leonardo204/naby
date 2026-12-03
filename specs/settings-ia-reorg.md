@@ -1,7 +1,7 @@
 ---
 id: settings-ia-reorg
 type: design
-version: 0.1.2
+version: 0.1.3
 status: implemented
 scope: 설정 모달의 정보 구조 재편 — 의도별 내비게이션 재그룹(일반/프로바이더/연결/나비/기억/하네스/권한/정보), 기억 결정 대기함(내비 배지는 IA-3c에서 뗐다), 성장 패널의 대시보드 분리(리포트 오버레이), 프로바이더 탭 분할. 개별 기능의 동작은 바꾸지 않는다 — 배치와 노출만 바꾼다.
 related:
@@ -13,7 +13,8 @@ related:
   - skill-hub-builtin
   - chat-connection-status
   - user-instructions
-updated: 2026-10-16
+  - agy-subagent
+updated: 2026-12-03
 ---
 
 # 설정 정보 구조 재편
