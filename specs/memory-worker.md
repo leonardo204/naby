@@ -2,11 +2,11 @@
 id: memory-worker
 title: 기억 작업 세션 — 기억 일은 사용자 요청을 기다리게 하지 않는다
 type: design
-version: 0.3.0
+version: 0.3.1
 status: draft
 scope: 기억 작업(회고 판정, 턴 뒤 검수, 정리 패스, 요약, 단계 승격, 보관·삭제)을 사용자 턴과 병렬로 돌리되 별도 프로세스와 별도 DB 연결로 떼어 사용자 턴을 늦추지 않게 하는 규칙과, 설정에서 그 상태를 보여 주는 규칙을 다룬다. 각 작업이 무엇을 판정하는지는 바꾸지 않는다.
-related: [memory-tiers, memory-auto-apply, phase-3-continuous-learning]
-updated: 2026-11-10
+related: [memory-tiers, memory-auto-apply, phase-3-continuous-learning, memory-pages]
+updated: 2026-12-04
 ---
 
 # 기억 작업 세션
@@ -85,6 +85,7 @@ updated: 2026-11-10
 
 ## 변경 이력
 
+- 0.3.1 (2026-12-04) — 역참조: memory-pages(착수). 대기열에 `filing`·`journal` 작업이 더해진다(memory-pages §11). 동시 호출·우선순위·한도 규칙은 그대로 따른다.
 - 0.3.0 (2026-11-10) — 구현 반영(§1a). 패키징된 앱에서의 실행은 아직 검증하지 않았다.
 - 0.2.0 (2026-11-10) — 사용자 결정: 쉬는 시간을 기다리지 않고 병렬로 돈다. 별도 프로세스·별도 DB 연결·낮은 우선순위로 사용자 턴과 떼어 놓는다.
 - 0.1.0 (2026-11-10) — 초안(쉬는 시간에만 돌기).

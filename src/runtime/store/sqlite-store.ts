@@ -40,7 +40,8 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) lives with the type so both
 // drivers reset corroboration on exactly the same edits.
-import { sameMemoryValue, stampMessageTime } from './store.js';
+import { sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
+import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model in
 // memory-hygiene, so the SQL that raises strength and the predicate that reads it
 // can never disagree about the cap.
@@ -59,6 +60,17 @@ import type { RollingSummary, RuntimeMessage, TurnStats } from '../engine.js';
 import type { ParticipantProfile } from '../participants.js';
 import { RECOMMEND_BACKFILL_LIMIT, RECOMMEND_EVERY } from '../participant-recommend.js';
 import type {
+  MemoryActorContext,
+  MemoryBriefMode,
+  MemoryJournalEntry,
+  MemoryJournalInput,
+  MemoryPage,
+  MemoryPageInput,
+  MemoryPageMembership,
+  MemoryPageOrigin,
+  MemoryRevision,
+  MemoryRevisionInput,
+  MemoryRevisionTarget,
   Agent,
   AgentInput,
   EvalEvent,
@@ -377,7 +389,12 @@ function openSilently(path: string): DatabaseSyncType {
 // row or one corroborated in two or more sessions, short otherwise — and the
 // migration instant is written to settings so nothing is archived for 30 days
 // (R22). Strength is kept (R23).
-export const SCHEMA_VERSION = 18;
+// v19 (memory-pages §13.1): four new tables — memory_pages, memory_page_members,
+// memory_journal, memory_revisions. All additive; membership lives in its own
+// table so memory_items (and every gate and tier rule on it) is untouched. No
+// backfill here: filing existing facts into pages is a one-time runtime step
+// (`migrateMemoryToPages`) that records its own revisions.
+export const SCHEMA_VERSION = 19;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -515,6 +532,74 @@ CREATE TABLE IF NOT EXISTS memory_questions (
   snoozed_until  INTEGER
 );
 CREATE INDEX IF NOT EXISTS memory_questions_by_status ON memory_questions (status);
+
+-- v19 (memory-pages §4.1). A page groups facts under one subject; it holds no
+-- claims of its own (D3/D4). aliases_json is a JSON string array.
+CREATE TABLE IF NOT EXISTS memory_pages (
+  id             TEXT PRIMARY KEY,
+  category       TEXT NOT NULL,
+  slug           TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  aliases_json   TEXT NOT NULL DEFAULT '[]',
+  scope          TEXT NOT NULL,
+  scope_key      TEXT NOT NULL,
+  description    TEXT,
+  user_note      TEXT,
+  origin         TEXT NOT NULL DEFAULT 'naby',   -- naby | org | aside
+  imported_body  TEXT,
+  import_ref     TEXT,
+  import_sha256  TEXT,
+  imported_at    INTEGER,
+  user_created   INTEGER NOT NULL DEFAULT 0,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  archived_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS memory_pages_by_scope ON memory_pages (scope, scope_key, category);
+
+-- v19 (memory-pages D3, R21). One row per fact that is filed or has a brief
+-- mode other than auto. page_id NULL = not filed.
+CREATE TABLE IF NOT EXISTS memory_page_members (
+  memory_id  TEXT PRIMARY KEY,
+  page_id    TEXT,
+  brief      TEXT NOT NULL DEFAULT 'auto'   -- auto | on | off
+);
+CREATE INDEX IF NOT EXISTS memory_page_members_by_page ON memory_page_members (page_id);
+
+-- v19 (memory-pages §5.1). Append-only date-grouped notes.
+CREATE TABLE IF NOT EXISTS memory_journal (
+  id               TEXT PRIMARY KEY,
+  day              TEXT NOT NULL,
+  at               INTEGER NOT NULL,
+  session_id       TEXT,
+  scope            TEXT NOT NULL,
+  scope_key        TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  body             TEXT NOT NULL,
+  page_ids_json    TEXT NOT NULL DEFAULT '[]',
+  memory_ids_json  TEXT NOT NULL DEFAULT '[]',
+  origin           TEXT NOT NULL DEFAULT 'naby'
+);
+CREATE INDEX IF NOT EXISTS memory_journal_by_day ON memory_journal (day, at);
+
+-- v19 (memory-pages §8.1). Every change to a fact, page, brief, taxonomy or
+-- journal entry, with the changed fields before and after.
+CREATE TABLE IF NOT EXISTS memory_revisions (
+  id           TEXT PRIMARY KEY,
+  at           INTEGER NOT NULL,
+  target_kind  TEXT NOT NULL,
+  target_id    TEXT NOT NULL,
+  op           TEXT NOT NULL,
+  actor        TEXT NOT NULL,
+  reason       TEXT,
+  session_id   TEXT,
+  group_id     TEXT,
+  before_json  TEXT,
+  after_json   TEXT
+);
+CREATE INDEX IF NOT EXISTS memory_revisions_by_target ON memory_revisions (target_kind, target_id, at);
+CREATE INDEX IF NOT EXISTS memory_revisions_by_at ON memory_revisions (at);
+CREATE INDEX IF NOT EXISTS memory_revisions_by_group ON memory_revisions (group_id);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
   name    TEXT PRIMARY KEY,
@@ -1128,6 +1213,143 @@ function mintMemoryId(): string {
     .slice(2, 10)}`;
 }
 
+// -- v19 rows (memory-pages) ------------------------------------------------
+
+type PageRow = {
+  id: string;
+  category: string;
+  slug: string;
+  title: string;
+  aliases_json: string;
+  scope: string;
+  scope_key: string;
+  description: string | null;
+  user_note: string | null;
+  origin: string;
+  imported_body: string | null;
+  import_ref: string | null;
+  import_sha256: string | null;
+  imported_at: number | null;
+  user_created: number;
+  created_at: number;
+  updated_at: number;
+  archived_at: number | null;
+};
+
+function parseStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function toMemoryPage(r: PageRow): MemoryPage {
+  return {
+    id: r.id,
+    category: r.category,
+    slug: r.slug,
+    title: r.title,
+    aliases: parseStringArray(r.aliases_json),
+    scope: r.scope as MemoryScope,
+    scopeKey: r.scope_key,
+    ...(r.description ? { description: r.description } : {}),
+    ...(r.user_note ? { userNote: r.user_note } : {}),
+    origin: r.origin === 'org' || r.origin === 'aside' ? r.origin : 'naby',
+    ...(r.imported_body != null ? { importedBody: r.imported_body } : {}),
+    ...(r.import_ref ? { importRef: r.import_ref } : {}),
+    ...(r.import_sha256 ? { importSha256: r.import_sha256 } : {}),
+    ...(r.imported_at != null ? { importedAt: Number(r.imported_at) } : {}),
+    userCreated: Number(r.user_created) === 1,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+    ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}),
+  };
+}
+
+/** An update keeps a field the input did not mention; an explicit '' clears it. */
+function pick<K extends keyof MemoryPageInput>(input: MemoryPageInput, key: K, current: unknown): string | number | null {
+  if (key in input) {
+    const v = input[key];
+    return v === undefined || v === '' ? null : (v as string | number);
+  }
+  return (current as string | number | undefined) ?? null;
+}
+
+type JournalRow = {
+  id: string;
+  day: string;
+  at: number;
+  session_id: string | null;
+  scope: string;
+  scope_key: string;
+  title: string;
+  body: string;
+  page_ids_json: string;
+  memory_ids_json: string;
+  origin: string;
+};
+
+function toJournalEntry(r: JournalRow): MemoryJournalEntry {
+  return {
+    id: r.id,
+    day: r.day,
+    at: Number(r.at),
+    ...(r.session_id ? { sessionId: r.session_id } : {}),
+    scope: r.scope as MemoryScope,
+    scopeKey: r.scope_key,
+    title: r.title,
+    body: r.body,
+    pageIds: parseStringArray(r.page_ids_json),
+    memoryIds: parseStringArray(r.memory_ids_json),
+    origin: r.origin === 'org' || r.origin === 'aside' ? r.origin : 'naby',
+  };
+}
+
+type RevisionRow = {
+  id: string;
+  at: number;
+  target_kind: string;
+  target_id: string;
+  op: string;
+  actor: string;
+  reason: string | null;
+  session_id: string | null;
+  group_id: string | null;
+  before_json: string | null;
+  after_json: string | null;
+};
+
+function parseObject(raw: string | null): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function toMemoryRevision(r: RevisionRow): MemoryRevision {
+  const before = parseObject(r.before_json);
+  const after = parseObject(r.after_json);
+  return {
+    id: r.id,
+    at: Number(r.at),
+    targetKind: r.target_kind as MemoryRevision['targetKind'],
+    targetId: r.target_id,
+    op: r.op as MemoryRevision['op'],
+    actor: r.actor as MemoryRevision['actor'],
+    ...(r.reason ? { reason: r.reason } : {}),
+    ...(r.session_id ? { sessionId: r.session_id } : {}),
+    ...(r.group_id ? { groupId: r.group_id } : {}),
+    ...(before ? { before } : {}),
+    ...(after ? { after } : {}),
+  };
+}
+
 // Row shape for golden_items as it comes back from node:sqlite.
 type GoldenRow = {
   id: string;
@@ -1482,7 +1704,12 @@ export class SqliteStore implements Store {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
     this.migrate();
+    // memory-pages R40: every memory write leaves a revision, whichever code
+    // path made it. Installed on the instance so both drivers share one recorder.
+    installMemoryRevisions(this);
   }
+
+  private readonly actorStack: MemoryActorContext[] = [];
 
   /** Idempotent: creating the schema on every open is a no-op after the first
    * (CREATE TABLE IF NOT EXISTS), so opening an existing DB is safe. */
@@ -3114,6 +3341,305 @@ export class SqliteStore implements Store {
         id,
       );
     return this.getMemoryQuestion(id);
+  }
+
+  // -- memory pages, journal, revisions (memory-pages, schema v19) ---------
+
+  listMemoryPages(opts?: { scope?: MemoryScope; scopeKey?: string; category?: string; archived?: boolean }): MemoryPage[] {
+    this.assertOpen();
+    const clauses: string[] = [opts?.archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL'];
+    const params: (string | number)[] = [];
+    if (opts?.scope) {
+      clauses.push('scope = ?');
+      params.push(opts.scope);
+    }
+    if (opts?.scopeKey !== undefined) {
+      clauses.push('scope_key = ?');
+      params.push(opts.scopeKey);
+    }
+    if (opts?.category) {
+      clauses.push('category = ?');
+      params.push(opts.category);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM memory_pages WHERE ${clauses.join(' AND ')} ORDER BY category, title COLLATE NOCASE, id`)
+      .all(...params) as PageRow[];
+    return rows.map(toMemoryPage);
+  }
+
+  getMemoryPage(id: string): MemoryPage | undefined {
+    this.assertOpen();
+    const row = this.db.prepare('SELECT * FROM memory_pages WHERE id = ?').get(id) as PageRow | undefined;
+    return row ? toMemoryPage(row) : undefined;
+  }
+
+  putMemoryPage(input: MemoryPageInput): MemoryPage {
+    this.assertOpen();
+    validatePageInput(input);
+    const at = Math.trunc(input.at ?? Date.now());
+    const clash = this.db
+      .prepare(
+        `SELECT id FROM memory_pages WHERE category = ? AND scope = ? AND scope_key = ? AND slug = ?
+           AND archived_at IS NULL AND id != ?`,
+      )
+      .get(input.category, input.scope, input.scopeKey, input.slug, input.id ?? '') as { id: string } | undefined;
+    if (clash) throw new Error(`memory page slug '${input.slug}' is already used in ${input.category}`);
+    const existing = input.id ? this.getMemoryPage(input.id) : undefined;
+    if (input.id && !existing) throw new Error(`no memory page ${input.id}`);
+    const id = existing?.id ?? mintMemoryId();
+    const origin: MemoryPageOrigin = input.origin ?? existing?.origin ?? 'naby';
+    const userCreated = input.userCreated ?? existing?.userCreated ?? false;
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE memory_pages SET category = ?, slug = ?, title = ?, aliases_json = ?, scope = ?, scope_key = ?,
+             description = ?, user_note = ?, origin = ?, imported_body = ?, import_ref = ?, import_sha256 = ?,
+             imported_at = ?, user_created = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.category,
+          input.slug,
+          input.title,
+          JSON.stringify(input.aliases ?? existing.aliases),
+          input.scope,
+          input.scopeKey,
+          pick(input, 'description', existing.description),
+          pick(input, 'userNote', existing.userNote),
+          origin,
+          pick(input, 'importedBody', existing.importedBody),
+          pick(input, 'importRef', existing.importRef),
+          pick(input, 'importSha256', existing.importSha256),
+          pick(input, 'importedAt', existing.importedAt),
+          userCreated ? 1 : 0,
+          at,
+          id,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO memory_pages (id, category, slug, title, aliases_json, scope, scope_key, description,
+             user_note, origin, imported_body, import_ref, import_sha256, imported_at, user_created, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.category,
+          input.slug,
+          input.title,
+          JSON.stringify(input.aliases ?? []),
+          input.scope,
+          input.scopeKey,
+          input.description ?? null,
+          input.userNote ?? null,
+          origin,
+          input.importedBody ?? null,
+          input.importRef ?? null,
+          input.importSha256 ?? null,
+          input.importedAt ?? null,
+          userCreated ? 1 : 0,
+          at,
+          at,
+        );
+    }
+    return this.getMemoryPage(id)!;
+  }
+
+  setMemoryPageArchived(id: string, archivedAt: number | undefined): MemoryPage | undefined {
+    this.assertOpen();
+    if (!this.getMemoryPage(id)) return undefined;
+    this.db.prepare('UPDATE memory_pages SET archived_at = ?, updated_at = ? WHERE id = ?').run(
+      archivedAt ?? null,
+      Math.trunc(archivedAt ?? Date.now()),
+      id,
+    );
+    if (archivedAt !== undefined) this.db.prepare('UPDATE memory_page_members SET page_id = NULL WHERE page_id = ?').run(id);
+    return this.getMemoryPage(id);
+  }
+
+  deleteMemoryPage(id: string): void {
+    this.assertOpen();
+    this.db.prepare('UPDATE memory_page_members SET page_id = NULL WHERE page_id = ?').run(id);
+    this.db.prepare('DELETE FROM memory_pages WHERE id = ?').run(id);
+  }
+
+  setMemoryPageOf(memoryIds: readonly string[], pageId: string | undefined): void {
+    this.assertOpen();
+    const upsert = this.db.prepare(
+      `INSERT INTO memory_page_members (memory_id, page_id, brief) VALUES (?, ?, 'auto')
+       ON CONFLICT(memory_id) DO UPDATE SET page_id = excluded.page_id`,
+    );
+    for (const id of memoryIds) upsert.run(id, pageId ?? null);
+  }
+
+  setMemoryBrief(memoryId: string, mode: MemoryBriefMode): void {
+    this.assertOpen();
+    this.db
+      .prepare(
+        `INSERT INTO memory_page_members (memory_id, page_id, brief) VALUES (?, NULL, ?)
+         ON CONFLICT(memory_id) DO UPDATE SET brief = excluded.brief`,
+      )
+      .run(memoryId, mode);
+  }
+
+  listMemoryMemberships(memoryIds?: readonly string[]): MemoryPageMembership[] {
+    this.assertOpen();
+    const rows = (
+      memoryIds
+        ? memoryIds.length === 0
+          ? []
+          : this.db
+              .prepare(
+                `SELECT * FROM memory_page_members WHERE memory_id IN (${memoryIds.map(() => '?').join(',')})`,
+              )
+              .all(...memoryIds)
+        : this.db.prepare('SELECT * FROM memory_page_members').all()
+    ) as { memory_id: string; page_id: string | null; brief: string }[];
+    return rows.map((r) => ({
+      memoryId: r.memory_id,
+      ...(r.page_id ? { pageId: r.page_id } : {}),
+      brief: r.brief === 'on' || r.brief === 'off' ? r.brief : 'auto',
+    }));
+  }
+
+  appendMemoryJournal(entry: MemoryJournalInput): MemoryJournalEntry {
+    this.assertOpen();
+    const id = mintMemoryId();
+    this.db
+      .prepare(
+        `INSERT INTO memory_journal (id, day, at, session_id, scope, scope_key, title, body, page_ids_json,
+           memory_ids_json, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        entry.day,
+        Math.trunc(entry.at),
+        entry.sessionId ?? null,
+        entry.scope,
+        entry.scopeKey,
+        entry.title,
+        entry.body,
+        JSON.stringify(entry.pageIds),
+        JSON.stringify(entry.memoryIds),
+        entry.origin ?? 'naby',
+      );
+    return this.listMemoryJournal().find((e) => e.id === id)!;
+  }
+
+  listMemoryJournal(opts?: { day?: string; pageId?: string; since?: number; limit?: number }): MemoryJournalEntry[] {
+    this.assertOpen();
+    const clauses: string[] = ['1 = 1'];
+    const params: (string | number)[] = [];
+    if (opts?.day) {
+      clauses.push('day = ?');
+      params.push(opts.day);
+    }
+    if (opts?.since !== undefined) {
+      clauses.push('at >= ?');
+      params.push(opts.since);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM memory_journal WHERE ${clauses.join(' AND ')} ORDER BY at DESC, id DESC`)
+      .all(...params) as JournalRow[];
+    let out = rows.map(toJournalEntry);
+    if (opts?.pageId) out = out.filter((e) => e.pageIds.includes(opts.pageId!));
+    return opts?.limit !== undefined ? out.slice(0, opts.limit) : out;
+  }
+
+  deleteMemoryJournal(id: string): void {
+    this.assertOpen();
+    this.db.prepare('DELETE FROM memory_journal WHERE id = ?').run(id);
+  }
+
+  appendMemoryRevision(rev: MemoryRevisionInput): MemoryRevision {
+    this.assertOpen();
+    const id = mintMemoryId();
+    const at = Math.trunc(rev.at ?? Date.now());
+    this.db
+      .prepare(
+        `INSERT INTO memory_revisions (id, at, target_kind, target_id, op, actor, reason, session_id, group_id,
+           before_json, after_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        at,
+        rev.targetKind,
+        rev.targetId,
+        rev.op,
+        rev.actor,
+        rev.reason ?? null,
+        rev.sessionId ?? null,
+        rev.groupId ?? null,
+        rev.before ? JSON.stringify(rev.before) : null,
+        rev.after ? JSON.stringify(rev.after) : null,
+      );
+    return this.getMemoryRevision(id)!;
+  }
+
+  listMemoryRevisions(opts?: {
+    targetKind?: MemoryRevisionTarget;
+    targetIds?: readonly string[];
+    groupId?: string;
+    since?: number;
+    limit?: number;
+  }): MemoryRevision[] {
+    this.assertOpen();
+    const clauses: string[] = ['1 = 1'];
+    const params: (string | number)[] = [];
+    if (opts?.targetKind) {
+      clauses.push('target_kind = ?');
+      params.push(opts.targetKind);
+    }
+    if (opts?.targetIds) {
+      if (opts.targetIds.length === 0) return [];
+      clauses.push(`target_id IN (${opts.targetIds.map(() => '?').join(',')})`);
+      params.push(...opts.targetIds);
+    }
+    if (opts?.groupId) {
+      clauses.push('group_id = ?');
+      params.push(opts.groupId);
+    }
+    if (opts?.since !== undefined) {
+      clauses.push('at >= ?');
+      params.push(opts.since);
+    }
+    const limit = opts?.limit !== undefined ? ` LIMIT ${Math.max(0, Math.trunc(opts.limit))}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM memory_revisions WHERE ${clauses.join(' AND ')} ORDER BY at DESC, rowid DESC${limit}`)
+      .all(...params) as RevisionRow[];
+    return rows.map(toMemoryRevision);
+  }
+
+  getMemoryRevision(id: string): MemoryRevision | undefined {
+    this.assertOpen();
+    const row = this.db.prepare('SELECT * FROM memory_revisions WHERE id = ?').get(id) as RevisionRow | undefined;
+    return row ? toMemoryRevision(row) : undefined;
+  }
+
+  clearMemoryRevisionValues(targetKind: MemoryRevisionTarget, targetId: string): void {
+    this.assertOpen();
+    this.db
+      .prepare('UPDATE memory_revisions SET before_json = NULL, after_json = NULL WHERE target_kind = ? AND target_id = ?')
+      .run(targetKind, targetId);
+  }
+
+  pruneMemoryRevisions(before: number): number {
+    this.assertOpen();
+    const r = this.db.prepare('DELETE FROM memory_revisions WHERE at < ?').run(Math.trunc(before));
+    return Number(r.changes ?? 0);
+  }
+
+  runAsMemoryActor<T>(ctx: MemoryActorContext, fn: () => T): T {
+    this.actorStack.push(ctx);
+    try {
+      return fn();
+    } finally {
+      this.actorStack.pop();
+    }
+  }
+
+  currentMemoryActor(): MemoryActorContext {
+    return this.actorStack[this.actorStack.length - 1] ?? { actor: 'system' };
   }
 
   // -- golden set (Phase 1.5 P15-04) ---------------------------------------

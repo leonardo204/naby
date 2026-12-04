@@ -112,6 +112,7 @@
     "spike:boot-services": "npm run build:electron && tsx src/spikes/spike-boot-services.ts",
     "spike:hygiene": "tsx src/spikes/spike-hygiene.ts",
     "spike:memory-tiers": "tsx src/spikes/spike-memory-tiers.ts",
+    "spike:memory-pages": "tsx src/spikes/spike-memory-pages.ts",
     "spike:memory-auto-apply": "tsx src/spikes/spike-memory-auto-apply.ts",
     "spike:memory-worker": "npm run build:runtime && cd shell && npm run build:server && cd .. && tsx src/spikes/spike-memory-worker.ts",
     "spike:activity": "tsx src/spikes/spike-activity-log.ts",

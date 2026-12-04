@@ -2,11 +2,11 @@
 id: org-harness-sync
 title: 조직 하네스 동기화 — altimedia-harness를 naby 기본 하네스로 따라간다
 type: design
-version: 0.11.2
+version: 0.11.3
 status: active
 scope: Skill Hub의 altimedia-harness 플러그인을 naby의 조직 하네스로 받아 와 자동 갱신하고, 스킬·훅·집계·인증 차단을 두 엔진에서 같은 동작으로 실행한다. 기존 사용자가 앱을 업그레이드할 때 끊김 없이 넘어오는 이전 계획을 포함한다. 플러그인 형식 일반 지원(임의 마켓플레이스)은 범위 밖이다.
-related: [skill-hub-builtin, harness-standalone, phase-1_6-harness-contracts, phase-1_6-harness-ownership, packaging-path-resolution, chat-connection-status, phase-1-contracts, mcp-oauth-catalog]
-updated: 2026-11-11
+related: [skill-hub-builtin, harness-standalone, phase-1_6-harness-contracts, phase-1_6-harness-ownership, packaging-path-resolution, chat-connection-status, phase-1-contracts, mcp-oauth-catalog, memory-pages]
+updated: 2026-12-04
 ---
 
 # 조직 하네스 동기화 — altimedia-harness를 naby 기본 하네스로 따라간다
@@ -652,6 +652,7 @@ pdoc의 템플릿 받기(`template_source.py`)는 cic 토큰을 `CIC_API_TOKEN`�
 
 ## 변경 이력
 
+- 0.11.3 (2026-12-04) — 역참조: memory-pages §7.4. 패키지의 `memory/` 폴더(Markdown, frontmatter `slug`·`title`·`aliases`·`category`)를 조직 공용 기억 문서로 읽는다(읽기 전용, 버전이 바뀌면 갱신). 지금 패키지에는 이 폴더가 없다.
 - 0.11.2(2026-11-11): §3.8 OAuth 흐름 1번을 고쳤다. 브라우저 로그인마다 클라이언트를 새로 등록한다. 저장한 등록을 다시 쓰다가 인증 서버가 그 등록을 모르면 "failed to retrieve client"에서 빠져나오지 못하던 문제다. §3.10에 이전 이름 경고(지금 주소 기준으로 다시 세기, v1 이름 12개, 일대일 새 이름 4개)와 "호출 이름은 바꿔 주지 않는다"를 더했다.
 - 0.11.1(2026-11-11): §3.10에 v2 도구 이름(`getConfluenceContent`)과 여러 페이지 `tools/list`를 더했다. 로그인 확인이 v1·v2 이름을 모두 받고, 도구 목록을 끝까지 읽는다.
 - 0.11.0(2026-11-11): §3.10을 더했다. 패키지 `.mcp.json`의 서버 주소를 기억해 같은 이름의 naby 행에 반영한다. 0.11.1의 Atlassian v2 이전이 naby에 들어오지 않던 문제를 고쳤다. §3.8 표의 주소 행을 고쳤다.

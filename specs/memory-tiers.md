@@ -2,11 +2,11 @@
 id: memory-tiers
 title: 단기·장기·고정 기억 — 기억에 수명을 둔다
 type: design
-version: 0.3.1
+version: 0.3.2
 status: active
 scope: 쓰이는 기억(confirmed)을 단기·장기·고정 세 단계로 나누는 기준, 단계 사이의 승격 규칙, 단기·장기 기억의 보존 기간과 보관·삭제, 고정 기억의 주입·예산·불변 규칙, 기존 기억의 이전을 다룬다. 사용자 확인을 기다리는 기억(proposed), 쓰기 게이트, 모델 검수, 관련도 순위 계산은 바꾸지 않는다.
-related: [memory-worker, memory-auto-apply, phase-3-memory-hygiene, phase-3-conversational-learning-hardening, phase-3-continuous-learning, phase-1_5-memory-contracts, user-instructions]
-updated: 2026-11-11
+related: [memory-worker, memory-auto-apply, phase-3-memory-hygiene, phase-3-conversational-learning-hardening, phase-3-continuous-learning, phase-1_5-memory-contracts, user-instructions, memory-pages]
+updated: 2026-12-04
 ---
 
 # 단기·장기·고정 기억
@@ -210,6 +210,7 @@ updated: 2026-11-11
 
 ## 변경 이력
 
+- 0.3.2 (2026-12-04) — 역참조: memory-pages(착수). 고정 기억 예산(R16, 500토큰·20개)은 그 스펙 MP-M3에서 요약 문서 둘의 상한 1,200토큰으로 바뀐다(memory-pages R22). 단계·승격·보존 규칙은 그대로다.
 - 0.3.0 (2026-11-10) — 구현 반영(§9a). 스키마 18. 자동 고정 알림은 별도 채팅 줄 대신 그 기억의 칩에 보인다(R6).
 - 0.2.0 (2026-11-10) — 사용자 결정: 이름 "고정 기억", 고정 기준 세션 3곳에 명시적 요청 추가(R5), 반대 발언은 버튼으로 바꾸기(R19), 기간 수치(14일·90일·1년·30일) 확정. 모델을 부르는 기억 작업은 [기억 작업 세션](memory-worker.md)에서 돈다.
 - 0.1.0 (2026-11-10) — 초안. 사용자 결정(단기·장기 구분, 장기 보존 기간, 강조된 기억의 고정)과 조사 결과를 정리했다.

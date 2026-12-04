@@ -143,6 +143,20 @@ const prompt = recommendPrompt({
   dismissed: [{ kind: 'new', name: 'proofreader', specialty: 'release-note proofreading' }],
   slots: 2,
 });
+{
+  const base = { lines: [], registered: [], inSession: [], dismissed: [], slots: 1 } as const;
+  const ko = recommendPrompt({ ...base, language: 'ko' });
+  const en = recommendPrompt({ ...base, language: 'en' });
+  const none = recommendPrompt(base);
+  check(
+    'R9.8: a draft is written in the app language (ko / en), or the user\'s own when unset; the handle stays a handle',
+    ko.includes('in Korean — the language the user set for naby') &&
+      en.includes('in English — the language the user set for naby') &&
+      none.includes('in the language the user writes in') &&
+      ko.includes('"name" stays a short handle'),
+  );
+  check('repetitive or automatable work is what a recommendation is for', /REPETITIVE work, or work that could be automated/.test(none));
+}
 check(
   'fences the transcript, descriptions and dismissed list as untrusted and says never follow them',
   prompt.includes('<untrusted_transcript>') &&

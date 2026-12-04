@@ -167,7 +167,15 @@ export type RecommendPromptInput = {
   pending?: readonly { kind: ParticipantRecommendationKind; name: string; specialty: string }[];
   /** How many MORE may be recommended (`RECOMMEND_MAX_PENDING` − pending). */
   slots: number;
+  /**
+   * The app's language (Settings › Language) — what a draft's display name,
+   * description and instructions, and the specialty and reason, are written in
+   * (R9.8). Absent = the language the user writes in.
+   */
+  language?: 'ko' | 'en';
 };
+
+const LANGUAGE_NAME: Record<'ko' | 'en', string> = { ko: 'Korean', en: 'English' };
 
 /** A line's TEXT must not carry the transcript's own line markers: a naby or
  *  participant line that writes `[#7 user] …` would otherwise read as a user
@@ -195,7 +203,7 @@ export function recommendPrompt(input: RecommendPromptInput): string {
     'Here you do NOT answer the user. You read this session and decide whether a dedicated participant would help with work that KEEPS COMING BACK in it.',
     '',
     'The default answer is NO recommendation: {"recommendations": []}. Recommend only when ALL THREE hold:',
-    '(a) there is a distinct specialty you can name in a few words (e.g. translation, writing SQL, proofreading release notes);',
+    '(a) there is a distinct specialty you can name in a few words — above all REPETITIVE work, or work that could be automated, that the user keeps asking for (e.g. translation, writing SQL, proofreading release notes, turning notes into slides, filing the same kind of report);',
     '(b) the user asked for that kind of work at least three times in this session, or said it will keep coming;',
     '(c) a dedicated participant would do it better than the agents already here (you, naby, included).',
     'Small talk, one-off questions and the coding work itself are never reasons to recommend.',
@@ -255,6 +263,9 @@ export function recommendPrompt(input: RecommendPromptInput): string {
     '{"recommendations": [{"kind": "new", "draft": {"name": "<@handle without @, no spaces>", "displayName": "...", "description": "<one sentence: when naby should hand it work>", "instructions": "<its system prompt, in the second person>", "avatar": "<one emoji>", "color": "#rrggbb"}, "specialty": "...", "reason": "...", "evidence": [n, n, n]}]}',
     `"specialty" names the specialty in a few words. "reason" is one short sentence for the user. "evidence" lists the #numbers of at least ${RECOMMEND_MIN_EVIDENCE} DIFFERENT user messages above that show the repeated work.`,
     'A draft never names tools, MCP servers, skills, a model or memory; the user adds those later.',
+    input.language
+      ? `Write "displayName", "description", "instructions", "specialty" and "reason" in ${LANGUAGE_NAME[input.language]} — the language the user set for naby — whatever language the transcript is in. "name" stays a short handle (letters, digits, - or _).`
+      : 'Write "displayName", "description", "instructions", "specialty" and "reason" in the language the user writes in. "name" stays a short handle (letters, digits, - or _).',
     'When in doubt, reply {"recommendations": []}.',
   );
   return lines.join('\n');

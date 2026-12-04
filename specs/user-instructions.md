@@ -2,11 +2,11 @@
 id: user-instructions
 title: 모든 세션에 적용할 지침 — 사용자가 한 번 적으면 매 턴 읽는다
 type: design
-version: 0.2.0
+version: 0.2.1
 status: draft
 scope: 사용자가 설정에 적은 자유 문장 지침을 모든 프로젝트, 모든 세션, 모든 엔진의 매 턴 시스템 프롬프트에 넣는 규칙을 다룬다. 저장 위치, 길이 제한, 시스템 프롬프트 안의 위치, 권한과의 관계, 설정 화면을 정한다. 프로젝트별 지침은 다루지 않는다.
-related: [memory-tiers, naby-voice-layer, settings-ia-reorg, org-harness-sync]
-updated: 2026-11-26
+related: [memory-tiers, naby-voice-layer, settings-ia-reorg, org-harness-sync, memory-pages]
+updated: 2026-12-04
 ---
 
 # 모든 세션에 적용할 지침
@@ -55,5 +55,6 @@ updated: 2026-11-26
 
 ## 변경 이력
 
+- 0.2.1 (2026-12-04) — 역참조: memory-pages(착수). 기억 화면에서 "나비 작업 방식" 요약 문서 위에 "내가 쓴 지침"으로 함께 보인다(memory-pages R23). 저장 위치와 시스템 프롬프트 위치는 그대로다.
 - 0.2.0 (2026-11-26): 긴 세션에서 지침을 잊는다는 보고. 최신 메시지 옆 알림(평소 한 줄, 8턴마다 전문)과 참가자·서브에이전트·리뷰 루프로의 전달을 더했다.
 - 0.1.0 (2026-11-12): 첫 판.

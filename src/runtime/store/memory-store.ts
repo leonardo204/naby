@@ -19,7 +19,8 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) and the search-fold rule
 // (P3-M10 §4) live with the type so both drivers answer them identically.
-import { memoryMatchesSearch, sameMemoryValue, stampMessageTime } from './store.js';
+import { memoryMatchesSearch, sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
+import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model, so
 // the two drivers cannot cap rehearsal at different numbers.
 import { memoryStrength, STRENGTH_CAP } from '../memory-hygiene.js';
@@ -29,6 +30,16 @@ import type { RollingSummary, RuntimeMessage, TurnStats } from '../engine.js';
 import { isUserAuthored } from '../participants.js';
 import { RECOMMEND_BACKFILL_LIMIT, RECOMMEND_EVERY } from '../participant-recommend.js';
 import type {
+  MemoryActorContext,
+  MemoryBriefMode,
+  MemoryJournalEntry,
+  MemoryJournalInput,
+  MemoryPage,
+  MemoryPageInput,
+  MemoryPageMembership,
+  MemoryRevision,
+  MemoryRevisionInput,
+  MemoryRevisionTarget,
   Agent,
   AgentInput,
   EvalEvent,
@@ -255,6 +266,17 @@ export class MemoryStore implements Store {
   private readonly reflectionCursors = new Map<string, ReflectionCursor>();
   private agentIdCounter = 0;
   private closed = false;
+  // v19 (memory-pages) — same semantics as SqliteStore's four tables.
+  private readonly memoryPages = new Map<string, MemoryPage>();
+  private readonly memberships = new Map<string, MemoryPageMembership>();
+  private readonly journal: MemoryJournalEntry[] = [];
+  private readonly revisions: MemoryRevision[] = [];
+  private readonly actorStack: MemoryActorContext[] = [];
+
+  constructor() {
+    // memory-pages R40 — the same recorder SqliteStore installs.
+    installMemoryRevisions(this);
+  }
 
   /** Get (creating if absent) the state for a session. The same object identity
    * is returned across calls, so two different engines operating on one session
@@ -1190,6 +1212,216 @@ export class MemoryStore implements Store {
     Object.assign(q, patch);
     if (patch.snoozedUntil === undefined && 'snoozedUntil' in patch) delete q.snoozedUntil;
     return { ...q };
+  }
+
+  // -- memory pages, journal, revisions (memory-pages, schema v19) ---------
+
+  listMemoryPages(opts?: { scope?: MemoryScope; scopeKey?: string; category?: string; archived?: boolean }): MemoryPage[] {
+    return [...this.memoryPages.values()]
+      .filter((p) => (opts?.archived ? p.archivedAt !== undefined : p.archivedAt === undefined))
+      .filter((p) => !opts?.scope || p.scope === opts.scope)
+      .filter((p) => opts?.scopeKey === undefined || p.scopeKey === opts.scopeKey)
+      .filter((p) => !opts?.category || p.category === opts.category)
+      .sort(
+        (a, b) =>
+          a.category.localeCompare(b.category) ||
+          a.title.toLowerCase().localeCompare(b.title.toLowerCase()) ||
+          a.id.localeCompare(b.id),
+      )
+      .map((p) => ({ ...p, aliases: [...p.aliases] }));
+  }
+
+  getMemoryPage(id: string): MemoryPage | undefined {
+    const p = this.memoryPages.get(id);
+    return p ? { ...p, aliases: [...p.aliases] } : undefined;
+  }
+
+  putMemoryPage(input: MemoryPageInput): MemoryPage {
+    validatePageInput(input);
+    const at = Math.trunc(input.at ?? Date.now());
+    for (const p of this.memoryPages.values()) {
+      if (
+        p.id !== input.id &&
+        p.archivedAt === undefined &&
+        p.category === input.category &&
+        p.scope === input.scope &&
+        p.scopeKey === input.scopeKey &&
+        p.slug === input.slug
+      ) {
+        throw new Error(`memory page slug '${input.slug}' is already used in ${input.category}`);
+      }
+    }
+    const existing = input.id ? this.memoryPages.get(input.id) : undefined;
+    if (input.id && !existing) throw new Error(`no memory page ${input.id}`);
+    const keep = <K extends keyof MemoryPage & keyof MemoryPageInput>(k: K): MemoryPage[K] | undefined => {
+      if (k in input) {
+        const v = input[k];
+        return (v === '' ? undefined : v) as MemoryPage[K] | undefined;
+      }
+      return existing?.[k];
+    };
+    const page: MemoryPage = {
+      id: existing?.id ?? mintMemoryId(),
+      category: input.category,
+      slug: input.slug,
+      title: input.title,
+      aliases: [...(input.aliases ?? existing?.aliases ?? [])],
+      scope: input.scope,
+      scopeKey: input.scopeKey,
+      origin: input.origin ?? existing?.origin ?? 'naby',
+      userCreated: input.userCreated ?? existing?.userCreated ?? false,
+      createdAt: existing?.createdAt ?? at,
+      updatedAt: at,
+      ...(existing?.archivedAt !== undefined ? { archivedAt: existing.archivedAt } : {}),
+    };
+    for (const k of ['description', 'userNote', 'importedBody', 'importRef', 'importSha256', 'importedAt'] as const) {
+      const v = keep(k);
+      if (v !== undefined) (page as Record<string, unknown>)[k] = v;
+    }
+    this.memoryPages.set(page.id, page);
+    return this.getMemoryPage(page.id)!;
+  }
+
+  setMemoryPageArchived(id: string, archivedAt: number | undefined): MemoryPage | undefined {
+    const p = this.memoryPages.get(id);
+    if (!p) return undefined;
+    if (archivedAt === undefined) delete p.archivedAt;
+    else {
+      p.archivedAt = Math.trunc(archivedAt);
+      for (const m of this.memberships.values()) if (m.pageId === id) delete m.pageId;
+    }
+    p.updatedAt = Math.trunc(archivedAt ?? Date.now());
+    return this.getMemoryPage(id);
+  }
+
+  deleteMemoryPage(id: string): void {
+    for (const m of this.memberships.values()) if (m.pageId === id) delete m.pageId;
+    this.memoryPages.delete(id);
+  }
+
+  setMemoryPageOf(memoryIds: readonly string[], pageId: string | undefined): void {
+    for (const id of memoryIds) {
+      const m = this.memberships.get(id) ?? { memoryId: id, brief: 'auto' as MemoryBriefMode };
+      if (pageId) m.pageId = pageId;
+      else delete m.pageId;
+      this.memberships.set(id, m);
+    }
+  }
+
+  setMemoryBrief(memoryId: string, mode: MemoryBriefMode): void {
+    const m = this.memberships.get(memoryId) ?? { memoryId, brief: 'auto' as MemoryBriefMode };
+    m.brief = mode;
+    this.memberships.set(memoryId, m);
+  }
+
+  listMemoryMemberships(memoryIds?: readonly string[]): MemoryPageMembership[] {
+    const all = [...this.memberships.values()];
+    const picked = memoryIds ? all.filter((m) => memoryIds.includes(m.memoryId)) : all;
+    return picked.map((m) => ({ ...m }));
+  }
+
+  appendMemoryJournal(entry: MemoryJournalInput): MemoryJournalEntry {
+    const e: MemoryJournalEntry = {
+      ...entry,
+      id: mintMemoryId(),
+      at: Math.trunc(entry.at),
+      pageIds: [...entry.pageIds],
+      memoryIds: [...entry.memoryIds],
+      origin: entry.origin ?? 'naby',
+    };
+    this.journal.push(e);
+    return { ...e };
+  }
+
+  listMemoryJournal(opts?: { day?: string; pageId?: string; since?: number; limit?: number }): MemoryJournalEntry[] {
+    const out = this.journal
+      .filter((e) => !opts?.day || e.day === opts.day)
+      .filter((e) => opts?.since === undefined || e.at >= opts.since)
+      .filter((e) => !opts?.pageId || e.pageIds.includes(opts.pageId))
+      .sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
+      .map((e) => ({ ...e }));
+    return opts?.limit !== undefined ? out.slice(0, opts.limit) : out;
+  }
+
+  deleteMemoryJournal(id: string): void {
+    const i = this.journal.findIndex((e) => e.id === id);
+    if (i >= 0) this.journal.splice(i, 1);
+  }
+
+  appendMemoryRevision(rev: MemoryRevisionInput): MemoryRevision {
+    const r: MemoryRevision = {
+      id: mintMemoryId(),
+      at: Math.trunc(rev.at ?? Date.now()),
+      targetKind: rev.targetKind,
+      targetId: rev.targetId,
+      op: rev.op,
+      actor: rev.actor,
+      ...(rev.reason ? { reason: rev.reason } : {}),
+      ...(rev.sessionId ? { sessionId: rev.sessionId } : {}),
+      ...(rev.groupId ? { groupId: rev.groupId } : {}),
+      ...(rev.before ? { before: structuredClone(rev.before) } : {}),
+      ...(rev.after ? { after: structuredClone(rev.after) } : {}),
+    };
+    this.revisions.push(r);
+    return structuredClone(r);
+  }
+
+  listMemoryRevisions(opts?: {
+    targetKind?: MemoryRevisionTarget;
+    targetIds?: readonly string[];
+    groupId?: string;
+    since?: number;
+    limit?: number;
+  }): MemoryRevision[] {
+    const out: MemoryRevision[] = [];
+    for (let i = this.revisions.length - 1; i >= 0; i -= 1) {
+      const r = this.revisions[i]!;
+      if (opts?.targetKind && r.targetKind !== opts.targetKind) continue;
+      if (opts?.targetIds && !opts.targetIds.includes(r.targetId)) continue;
+      if (opts?.groupId && r.groupId !== opts.groupId) continue;
+      if (opts?.since !== undefined && r.at < opts.since) continue;
+      out.push(structuredClone(r));
+    }
+    out.sort((a, b) => b.at - a.at);
+    return opts?.limit !== undefined ? out.slice(0, opts.limit) : out;
+  }
+
+  getMemoryRevision(id: string): MemoryRevision | undefined {
+    const r = this.revisions.find((x) => x.id === id);
+    return r ? structuredClone(r) : undefined;
+  }
+
+  clearMemoryRevisionValues(targetKind: MemoryRevisionTarget, targetId: string): void {
+    for (const r of this.revisions) {
+      if (r.targetKind === targetKind && r.targetId === targetId) {
+        delete r.before;
+        delete r.after;
+      }
+    }
+  }
+
+  pruneMemoryRevisions(before: number): number {
+    let n = 0;
+    for (let i = this.revisions.length - 1; i >= 0; i -= 1) {
+      if (this.revisions[i]!.at < before) {
+        this.revisions.splice(i, 1);
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  runAsMemoryActor<T>(ctx: MemoryActorContext, fn: () => T): T {
+    this.actorStack.push(ctx);
+    try {
+      return fn();
+    } finally {
+      this.actorStack.pop();
+    }
+  }
+
+  currentMemoryActor(): MemoryActorContext {
+    return this.actorStack[this.actorStack.length - 1] ?? { actor: 'system' };
   }
 
   // -- golden set (Phase 1.5 P15-04) ---------------------------------------

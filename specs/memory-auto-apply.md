@@ -2,11 +2,11 @@
 id: memory-auto-apply
 title: 기억 바로 쓰기와 백그라운드 정리 — 확인 버튼을 없앤다
 type: design
-version: 0.5.1
+version: 0.5.2
 status: review
 scope: 나비가 배운 기억을 사용자 확인 없이 바로 쓰게 하는 규칙과, 쌓인 기억의 중복·상충을 백그라운드에서 정리하는 규칙. 무엇이 바로 쓰이고 무엇이 여전히 확인을 받는지(근거 규칙), 모든 기억이 거치는 모델 검수, 채팅의 "기억했어요 · 취소" 표시, 기억끼리 비교하는 정리 패스, 사용자에게 되묻는 팝업, 설정 기억 화면의 재구성, 기존 제안 행의 이전을 다룬다. 주입(턴마다 기억을 고르는 방법)과 감쇠 규칙은 바꾸지 않는다.
-related: [memory-tiers, phase-1_5-memory-contracts, phase-3-continuous-learning, phase-3-conversational-learning-hardening, phase-3-memory-hygiene, personalization-strategy, phase-3-butterfly-trust-meter, cross-project-context]
-updated: 2026-11-09
+related: [memory-tiers, phase-1_5-memory-contracts, phase-3-continuous-learning, phase-3-conversational-learning-hardening, phase-3-memory-hygiene, personalization-strategy, phase-3-butterfly-trust-meter, cross-project-context, memory-pages]
+updated: 2026-12-04
 ---
 
 # 기억 바로 쓰기와 백그라운드 정리
@@ -220,6 +220,7 @@ updated: 2026-11-09
 
 ## 변경 이력
 
+- 0.5.2 (2026-12-04) — 역참조: memory-pages(착수). 기억 화면이 트리와 문서 보기로 바뀌고 "최근 배운 것"은 수정 이력 보기로 대체된다(memory-pages §10). 대체 되돌리기는 이력의 되돌리기로 합친다(R43). 근거 규칙·검수·정리 패스는 그대로다. 의미 검색이 켜지면 검수의 비교 대상을 벡터로 상위 30개로 좁힌다(memory-pages R59). 같은 뜻인지의 판단은 지금처럼 모델이 하므로 결정 5는 판단에 대해 그대로다.
 - 0.5.1 (2026-11-09) — R29a: "최근 배운 것"을 기억 화면에서 빼고 버튼으로 여는 팝업으로 옮겼다. 목록이 길어 화면을 읽기 어려웠다.
 
 - 0.5.0 (2026-11-09) — §5a: 요약 대상을 확인 대기에서 3줄을 넘는 모든 기억 표시로 넓혔다.

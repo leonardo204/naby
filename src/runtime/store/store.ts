@@ -781,6 +781,164 @@ export type MemoryQuestionCandidate = {
   sessionId?: string;
 };
 
+// ---------------------------------------------------------------------------
+// MEMORY PAGES, JOURNAL AND REVISIONS (specs/memory-pages.md, schema v19)
+//
+// A PAGE groups facts (`memory_items`) under one subject — a project, the user,
+// a concept. It holds no claims of its own: what it "knows" is rendered from
+// its member facts every time, so a page and its facts can never disagree
+// (memory-pages D3/D4). The user's own note (`userNote`) is the one free text
+// it carries. Membership lives in its own table, so the fact row, its gate and
+// its tiers are untouched (memory-pages §13.1).
+// ---------------------------------------------------------------------------
+
+/** Where a page came from (memory-pages §4.1). */
+export type MemoryPageOrigin = 'naby' | 'org' | 'aside';
+
+export type MemoryPage = {
+  id: string;
+  /** Category slug (memory-pages §7.1), e.g. `me`, `agent`, `projects`. */
+  category: string;
+  /** Unique within (category, scope, scopeKey). */
+  slug: string;
+  title: string;
+  aliases: string[];
+  scope: MemoryScope;
+  scopeKey: string;
+  /** One display line. Never injected (D4). */
+  description?: string;
+  /** The user's own note (D5). At most `MEMORY_PAGE_NOTE_MAX` characters. */
+  userNote?: string;
+  origin: MemoryPageOrigin;
+  /** Imported body (`org` / `aside` only) — not facts, read-only. */
+  importedBody?: string;
+  importRef?: string;
+  importSha256?: string;
+  importedAt?: number;
+  /** True when the user made the page (R4: never auto-archived). */
+  userCreated: boolean;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt?: number;
+};
+
+export type MemoryPageInput = {
+  /** Present = update that page; absent = create. */
+  id?: string;
+  category: string;
+  slug: string;
+  title: string;
+  aliases?: string[];
+  scope: MemoryScope;
+  scopeKey: string;
+  description?: string;
+  userNote?: string;
+  origin?: MemoryPageOrigin;
+  importedBody?: string;
+  importRef?: string;
+  importSha256?: string;
+  importedAt?: number;
+  userCreated?: boolean;
+  at?: number;
+};
+
+/** memory-pages R21: whether a fact goes into its brief. */
+export type MemoryBriefMode = 'auto' | 'on' | 'off';
+
+/** A fact's page and brief mode. No row = not filed, brief `auto`. */
+export type MemoryPageMembership = { memoryId: string; pageId?: string; brief: MemoryBriefMode };
+
+export type MemoryJournalEntry = {
+  id: string;
+  /** `YYYY-MM-DD`, the user's local day. */
+  day: string;
+  at: number;
+  sessionId?: string;
+  scope: MemoryScope;
+  scopeKey: string;
+  title: string;
+  body: string;
+  pageIds: string[];
+  memoryIds: string[];
+  origin: MemoryPageOrigin;
+};
+
+export type MemoryJournalInput = Omit<MemoryJournalEntry, 'id' | 'origin'> & { origin?: MemoryPageOrigin };
+
+/** What a revision is about (memory-pages §8.1). */
+export type MemoryRevisionTarget = 'fact' | 'page' | 'brief' | 'taxonomy' | 'journal';
+export type MemoryRevisionOp =
+  | 'create'
+  | 'edit'
+  | 'move'
+  | 'supersede'
+  | 'unsupersede'
+  | 'archive'
+  | 'restore'
+  | 'delete'
+  | 'anchor'
+  | 'unanchor'
+  | 'tier'
+  | 'confirm'
+  | 'brief';
+/** Who made the change (memory-pages §8.1). `system` = an unlabelled code path. */
+export type MemoryRevisionActor =
+  | 'user'
+  | 'naby'
+  | 'reflection'
+  | 'review'
+  | 'tidy'
+  | 'filing'
+  | 'journal'
+  | 'retention'
+  | 'migration'
+  | 'import'
+  | 'import-aside'
+  | 'org-sync'
+  | 'revert'
+  | 'system';
+
+export type MemoryRevision = {
+  id: string;
+  at: number;
+  targetKind: MemoryRevisionTarget;
+  targetId: string;
+  op: MemoryRevisionOp;
+  actor: MemoryRevisionActor;
+  reason?: string;
+  sessionId?: string;
+  groupId?: string;
+  /** The changed fields before / after. Absent once the target was deleted for
+   *  good and its values cleared (R44). */
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+};
+
+export type MemoryRevisionInput = Omit<MemoryRevision, 'id' | 'at'> & { at?: number };
+
+/** Who is writing right now — set around a synchronous block of store writes
+ *  (`Store.runAsMemoryActor`), read by the revision recorder. */
+export type MemoryActorContext = {
+  actor: MemoryRevisionActor;
+  reason?: string;
+  sessionId?: string;
+  groupId?: string;
+};
+
+/** memory-pages §4.1: the user note's length cap. */
+export const MEMORY_PAGE_NOTE_MAX = 2000;
+
+/** Shared by both drivers' putMemoryPage: the rules a page must meet. */
+export function validatePageInput(input: MemoryPageInput): void {
+  if (!input.category.trim()) throw new Error('memory page category is required');
+  if (!input.slug.trim()) throw new Error('memory page slug is required');
+  if (!input.title.trim()) throw new Error('memory page title is required');
+  if (input.userNote !== undefined && input.userNote.length > MEMORY_PAGE_NOTE_MAX) {
+    throw new Error(`memory page note is longer than ${MEMORY_PAGE_NOTE_MAX} characters`);
+  }
+}
+
+
 /** One question naby is waiting to ask the user (R25). */
 export type MemoryQuestion = {
   id: string;
@@ -1855,6 +2013,59 @@ export interface Store {
     id: string,
     patch: Partial<Pick<MemoryQuestion, 'status' | 'answer' | 'answeredAt' | 'shownCount' | 'snoozedUntil'>>,
   ): MemoryQuestion | undefined;
+
+  // -- memory pages, journal, revisions (memory-pages, schema v19) ---------
+
+  /** Pages, ordered by category then title. `archived` true lists only
+   *  archived ones; default lists only live ones. */
+  listMemoryPages(opts?: {
+    scope?: MemoryScope;
+    scopeKey?: string;
+    category?: string;
+    archived?: boolean;
+  }): MemoryPage[];
+  getMemoryPage(id: string): MemoryPage | undefined;
+  /** Create or update a page. Throws on a slug another live page of the same
+   *  (category, scope, scopeKey) holds, or an over-long note. */
+  putMemoryPage(input: MemoryPageInput): MemoryPage;
+  /** Archive (or un-archive with `undefined`) a page. Archiving files its
+   *  facts out of it (R5). */
+  setMemoryPageArchived(id: string, archivedAt: number | undefined): MemoryPage | undefined;
+  /** Delete a page for good; its facts become unfiled (R5). */
+  deleteMemoryPage(id: string): void;
+  /** File facts into a page (or out of any page with `undefined`). The scope
+   *  rule (R2) is the caller's; the store only writes. */
+  setMemoryPageOf(memoryIds: readonly string[], pageId: string | undefined): void;
+  setMemoryBrief(memoryId: string, mode: MemoryBriefMode): void;
+  /** Memberships for the given facts, or every stored one when omitted. */
+  listMemoryMemberships(memoryIds?: readonly string[]): MemoryPageMembership[];
+
+  appendMemoryJournal(entry: MemoryJournalInput): MemoryJournalEntry;
+  listMemoryJournal(opts?: { day?: string; pageId?: string; since?: number; limit?: number }): MemoryJournalEntry[];
+  deleteMemoryJournal(id: string): void;
+
+  /** Append a revision row. Normally called by the recorder installed on every
+   *  store (`installMemoryRevisions`), not by feature code. */
+  appendMemoryRevision(rev: MemoryRevisionInput): MemoryRevision;
+  /** Newest first. */
+  listMemoryRevisions(opts?: {
+    targetKind?: MemoryRevisionTarget;
+    targetIds?: readonly string[];
+    groupId?: string;
+    since?: number;
+    limit?: number;
+  }): MemoryRevision[];
+  getMemoryRevision(id: string): MemoryRevision | undefined;
+  /** R44: clear the stored values of a deleted target's revisions. */
+  clearMemoryRevisionValues(targetKind: MemoryRevisionTarget, targetId: string): void;
+  /** R44: drop revisions older than `before`. Returns how many. */
+  pruneMemoryRevisions(before: number): number;
+
+  /** Run `fn` with every revision it causes labelled `ctx` (memory-pages §8.1).
+   *  Store writes are synchronous, so the label cannot leak to another caller. */
+  runAsMemoryActor<T>(ctx: MemoryActorContext, fn: () => T): T;
+  /** The label in force (default `{ actor: 'system' }`). */
+  currentMemoryActor(): MemoryActorContext;
 
   // -- golden set (Phase 1.5 P15-04) ---------------------------------------
   //
