@@ -38,7 +38,7 @@ export type MemoryReader = {
    *  `naby_remember` after it waits for the user (memory-auto-apply R4). */
   onExternalRead?: () => void;
   /** Semantic search, when the embeddings are ready (MP-M3b). Absent = lexical. */
-  semanticSearch?: (query: string, limit: number) => { id: string; score: number }[] | undefined;
+  semanticSearch?: (query: string, limit: number) => Promise<{ id: string; score: number }[] | undefined>;
 };
 
 export const memoryReadSchema: ToolSchema = {
@@ -154,7 +154,7 @@ function overlap(tokens: ReadonlySet<string>, text: string): number {
   return n;
 }
 
-export function searchMemory(reader: MemoryReader, query: string, limit = 10): { mode: 'semantic' | 'lexical'; hits: string[] } {
+export async function searchMemory(reader: MemoryReader, query: string, limit = 10): Promise<{ mode: 'semantic' | 'lexical'; hits: string[] }> {
   const tokens = new Set(tokenizeForRelevance(query));
   const max = Math.max(1, Math.min(20, Math.trunc(limit)));
   const pages = reader.store.listMemoryPages().filter((p) => pageReadable(reader, p));
@@ -169,13 +169,21 @@ export function searchMemory(reader: MemoryReader, query: string, limit = 10): {
     const pid = home.get(f.id);
     return pid && pageTitle.has(pid) ? `page "${pageTitle.get(pid)}"` : `${f.scope} memory`;
   };
-  const semantic = reader.semanticSearch?.(query, max * 2);
+  let semantic: { id: string; score: number }[] | undefined;
+  try {
+    semantic = await reader.semanticSearch?.(query, max * 2);
+  } catch {
+    semantic = undefined;
+  }
   const hits: Hit[] = [];
   if (semantic && semantic.length > 0) {
     const byId = new Map(facts.map((f) => [f.id, f]));
+    const pageById = new Map(pages.map((p) => [p.id, p]));
     for (const s of semantic) {
       const f = byId.get(s.id);
       if (f) hits.push({ score: 10 + s.score, line: `- (${where(f)}) ${f.value}` });
+      const p = pageById.get(s.id);
+      if (p) hits.push({ score: 10 + s.score, line: `- (memory page, id ${p.id}) ${p.title} [${p.category}]` });
     }
   }
   if (tokens.size > 0) {
@@ -208,7 +216,7 @@ export function makeMemorySearch(reader: MemoryReader): Executor {
     const query = String(rec.query ?? '').trim();
     if (!query) return { content: 'Pass a few words to search for.', isError: true };
     const limit = typeof rec.limit === 'number' ? rec.limit : 10;
-    const r = searchMemory(reader, query, limit);
+    const r = await searchMemory(reader, query, limit);
     const head =
       r.mode === 'semantic'
         ? 'Search: semantic + word match.'

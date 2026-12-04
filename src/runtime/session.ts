@@ -197,6 +197,9 @@ export type RunTurnOptions = {
     /** Read only these scopes (a participant's `memoryScope`, multi-agent-chat
      *  D6). Omit for the established read across every scope. */
     scopes?: readonly MemoryScope[];
+    /** memory-pages §9a R59: id → cosine of this turn's words, from stored
+     *  embeddings. Omit for lexical ranking only. */
+    semanticScores?: ReadonlyMap<string, number>;
   };
   /** Called once with what was injected (items, tokensUsed, droppedForBudget) so
    * the caller can record the per-turn memory log (contract §5). Fires only when
@@ -416,6 +419,9 @@ export async function runTurn(opts: RunTurnOptions): Promise<EngineEvent[]> {
         : {}),
       ...(opts.memoryInjection.scopes !== undefined
         ? { scopes: opts.memoryInjection.scopes }
+        : {}),
+      ...(opts.memoryInjection.semanticScores !== undefined
+        ? { semanticScores: opts.memoryInjection.semanticScores }
         : {}),
     };
     const injectOpts: { userId?: string; orgId?: string } = {};

@@ -289,21 +289,55 @@ export function memorySimilarity(a: MemoryItem, b: MemoryItem): number {
  * `now` is a parameter rather than a `Date.now()` call so the ordering is a pure
  * function of its inputs and a spike can pin it.
  */
+/** memory-pages §9a R59: how many semantic neighbours take part in the fusion,
+ *  and the RRF constant (Cormack et al. 2009). */
+export const SEMANTIC_FUSION_TOP = 30;
+export const RRF_K = 60;
+
+/**
+ * Reciprocal Rank Fusion of the lexical scores and the semantic scores (R59).
+ * Each list contributes 1 / (k + rank); an item in neither list scores 0, so
+ * the old tie-breaks still order everything the turn's words do not touch.
+ * Without semantic scores the lexical scores are returned unchanged.
+ */
+export function fuseRelevance(
+  lexical: ReadonlyMap<string, number>,
+  semantic: ReadonlyMap<string, number> | undefined,
+  ids: readonly string[],
+): Map<string, number> {
+  if (!semantic || semantic.size === 0) return new Map(lexical);
+  const idSet = new Set(ids);
+  const rankOf = (m: ReadonlyMap<string, number>, top?: number) => {
+    const sorted = [...m.entries()].filter(([id, v]) => idSet.has(id) && v > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return new Map((top ? sorted.slice(0, top) : sorted).map(([id], i) => [id, i + 1]));
+  };
+  const lr = rankOf(lexical);
+  const sr = rankOf(semantic, SEMANTIC_FUSION_TOP);
+  const out = new Map<string, number>();
+  for (const id of new Set([...lr.keys(), ...sr.keys()])) {
+    const score = (lr.has(id) ? 1 / (RRF_K + lr.get(id)!) : 0) + (sr.has(id) ? 1 / (RRF_K + sr.get(id)!) : 0);
+    out.set(id, score);
+  }
+  return out;
+}
+
 function rankCandidates(
   items: readonly MemoryItem[],
   queryText?: string,
   now: number = Date.now(),
+  semantic?: ReadonlyMap<string, number>,
 ): MemoryItem[] {
   const queryTokens = new Set(tokenizeForRelevance(queryText ?? ''));
-  const scores = new Map<string, number>();
+  const lexical = new Map<string, number>();
   // An empty query token set scores nothing, so the map stays empty and the
   // relevance comparison below is a constant 0 for every pair.
   if (queryTokens.size > 0) {
     for (const item of items) {
       const score = relevanceScore(queryTokens, item);
-      if (score > 0) scores.set(item.id, score);
+      if (score > 0) lexical.set(item.id, score);
     }
   }
+  const scores = fuseRelevance(lexical, semantic, items.map((i) => i.id));
   // Computed once per item rather than inside the comparator: a comparator runs
   // O(n log n) times and this is arithmetic, but more importantly it must answer
   // identically for the same item every time it is asked — a `Date.now()` read
@@ -386,6 +420,7 @@ export function selectMemoryForInjection(
   tokenBudget: number,
   queryText?: string,
   now: number = Date.now(),
+  semantic?: ReadonlyMap<string, number>,
 ): InjectedMemory {
   const budget = Math.max(0, Math.floor(tokenBudget));
   // Only confirmed memory injects (contract §5) — and, since P3-M13a, only
@@ -414,7 +449,7 @@ export function selectMemoryForInjection(
   // it can only change which of two equally-affordable memories is reached first
   // — never the ceiling, and never whether something is reachable at all.
   const ranked = deferNearDuplicates(
-    rankCandidates(injectable.filter((c) => !anchoredIds.has(c.id)), queryText, now),
+    rankCandidates(injectable.filter((c) => !anchoredIds.has(c.id)), queryText, now, semantic),
   );
 
   const items: MemoryItem[] = [...anchored.items];
@@ -491,6 +526,7 @@ export function retrieveForInjection(
     query.tokenBudget,
     query.queryText,
     opts?.now ?? Date.now(),
+    query.semanticScores,
   );
 }
 

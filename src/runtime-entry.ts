@@ -486,6 +486,7 @@ export type {
   MemoryRevisionActor,
   MemoryRevisionTarget,
   MemoryActorContext,
+  MemoryEmbedding,
 } from './runtime/store/store.js';
 // The "is this the same claim" test corroboration resets on. Exported because a
 // caller that needs to predict whether a write will clear the evidence (the
@@ -2041,6 +2042,30 @@ export {
   type JournalCandidate,
   type ParsedJournalEntry,
 } from './runtime/memory-filing.js';
+export {
+  EMBEDDING_MODELS,
+  DEFAULT_EMBEDDING_MODEL,
+  embeddingModel,
+  modelBytes,
+  MEMORY_EMBEDDINGS_ENABLED_KEY,
+  MEMORY_EMBEDDINGS_MODEL_KEY,
+  readEmbeddingsEnabled,
+  contentHash,
+  embeddingTargets,
+  embeddingWork,
+  cosine,
+  normalize,
+  scoreEmbeddings,
+  topScores,
+  selfCheckProblem,
+  embeddingRetryDelayMs,
+  type EmbeddingModel,
+  type EmbeddingModelFile,
+  type EmbeddingTarget,
+  type EmbeddingState,
+  type EmbeddingStatus,
+} from './runtime/memory-embeddings.js';
+export { fuseRelevance, SEMANTIC_FUSION_TOP, RRF_K } from './runtime/memory-inject.js';
 export {
   parseAsidePage,
   splitAsideEpisodic,

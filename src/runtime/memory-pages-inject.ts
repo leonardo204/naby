@@ -36,6 +36,9 @@ import type { InjectedMemory, MemoryInjectionQuery, MemoryItem, MemoryPage, Stor
 
 /** At most this many pages in the index (§9 part 3). */
 export const PAGE_INDEX_MAX = 10;
+/** A page whose embedding is at least this close to the turn joins the index
+ *  (bekko cosine: related ≈ 0.3–0.45, unrelated ≈ 0.1–0.2). */
+export const PAGE_SEMANTIC_MIN = 0.32;
 
 export type PagedMemory = InjectedMemory & {
   pages: {
@@ -99,6 +102,7 @@ export function retrievePagedInjection(
     query.tokenBudget,
     query.queryText,
     now,
+    query.semanticScores,
   );
 
   // Part 2: the user's notes on the fixed pages and this project's page.
@@ -130,7 +134,7 @@ export function retrievePagedInjection(
   const tailPages = new Set(tail.items.map((i) => memberships.get(i.id)).filter((x): x is string => !!x));
   const index = pages
     .filter((p) => inScope(p) && p.category !== 'me' && p.category !== 'agent')
-    .filter((p) => tailPages.has(p.id) || pageMatches(p, tokens))
+    .filter((p) => tailPages.has(p.id) || pageMatches(p, tokens) || (query.semanticScores?.get(p.id) ?? 0) >= PAGE_SEMANTIC_MIN)
     .sort((a, b) => Number(tailPages.has(b.id)) - Number(tailPages.has(a.id)) || (factCount.get(b.id) ?? 0) - (factCount.get(a.id) ?? 0))
     .slice(0, PAGE_INDEX_MAX)
     .map((p) => ({ id: p.id, title: p.title, category: p.category, facts: factCount.get(p.id) ?? 0, origin: p.origin }));

@@ -61,6 +61,8 @@ import {
   readTaxonomy,
 } from '../runtime/memory-filing.js';
 import { applyAsideImport, importedLines, mapAsidePath, parseAsidePage, planAsideImport, splitAsideEpisodic } from '../runtime/aside-memory.js';
+import { contentHash, embeddingWork, embeddingRetryDelayMs, scoreEmbeddings, selfCheckProblem, topScores } from '../runtime/memory-embeddings.js';
+import { fuseRelevance } from '../runtime/memory-inject.js';
 import { buildMemoryReadTools, MEMORY_READ_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME, MEMORY_JOURNAL_TOOL_NAME } from '../runtime/memory-tools.js';
 import { MemoryStore } from '../runtime/store/memory-store.js';
 import { SCHEMA_VERSION, SqliteStore } from '../runtime/store/sqlite-store.js';
@@ -129,6 +131,7 @@ const STATED = { source: 'user' as const, basisKind: 'stated' as const, evidence
   const raw = new DatabaseSync(path);
   for (const t of ['memory_pages', 'memory_page_members', 'memory_journal', 'memory_revisions']) raw.exec(`DROP TABLE ${t}`);
   raw.exec('PRAGMA user_version = 18');
+  raw.exec('DROP TABLE IF EXISTS memory_embeddings');
   raw.close();
   const s2 = new SqliteStore({ path });
   s2.close();
@@ -137,10 +140,10 @@ const STATED = { source: 'user' as const, basisKind: 'stated' as const, evidence
   const ver = (check2.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   check2.close();
   check(
-    '(a) §13.1: a v18 file gains the four v19 tables and is stamped 19',
+    '(a) §13.1: a v18 file gains the v19 tables and is stamped with the current version',
     ['memory_pages', 'memory_page_members', 'memory_journal', 'memory_revisions'].every((t) => tables.includes(t)) &&
-      ver === 19 &&
-      SCHEMA_VERSION === 19,
+      ver === SCHEMA_VERSION &&
+      SCHEMA_VERSION >= 19,
     `version ${ver}`,
   );
 }
@@ -537,6 +540,53 @@ onBothDrivers((store, label) => {
   );
   const r2 = applyAsideImport(store, plan2, new Map(files2.map((f) => [f.path, f])), enabled);
   check(`(n/${label}) …updated 1, archived 1, journal not duplicated`, r2.updated === 1 && r2.archived === 1 && r2.journal === 0, JSON.stringify(r2));
+});
+
+
+// ---------------------------------------------------------------------------
+// (o) §9a embeddings: storage, work list, fusion
+// ---------------------------------------------------------------------------
+{
+  const fused = fuseRelevance(new Map([['a', 2], ['b', 1]]), new Map([['c', 0.9], ['b', 0.8], ['a', 0.1]]), ['a', 'b', 'c', 'd']);
+  check('(o) R59 RRF: in both lists beats one list; outside both scores nothing', (fused.get('b') ?? 0) > (fused.get('c') ?? 0) && (fused.get('a') ?? 0) > (fused.get('c') ?? 0) && !fused.has('d'));
+  check('(o) without semantic scores the lexical scores are unchanged', JSON.stringify([...fuseRelevance(new Map([['a', 3]]), undefined, ['a'])]) === JSON.stringify([['a', 3]]));
+  check('(o) content hash is stable and changes with the text', contentHash('abc') === contentHash('abc') && contentHash('abc') !== contentHash('abd'));
+  check('(o) R58a self-check: size, NaN, slowness', selfCheckProblem(new Float32Array(384), 384, 10) === undefined && !!selfCheckProblem(new Float32Array(10), 384, 10) && !!selfCheckProblem(Float32Array.from([NaN]), 1, 10) && !!selfCheckProblem(new Float32Array(384), 384, 9000));
+  check('(o) R58a back-off: 1, 2, 4 … 30 minutes', embeddingRetryDelayMs(1) === 60_000 && embeddingRetryDelayMs(2) === 120_000 && embeddingRetryDelayMs(10) === 30 * 60_000);
+}
+onBothDrivers((store, label) => {
+  migrateMemoryToPages(store);
+  const f1 = write(store, { provenance: STATED, value: '발표 자료는 슬라이드로 만든다' });
+  const f2 = write(store, { provenance: STATED, value: '커밋은 요청할 때만 한다' });
+  const v = (xs: number[]) => Float32Array.from(xs);
+  const w1 = embeddingWork(store, 'm1');
+  check(`(o/${label}) R58 work: every live fact and page needs an embedding at first`, w1.todo.some((t) => t.id === f1.id) && w1.todo.some((t) => t.kind === 'page'));
+  for (const t of w1.todo) store.putMemoryEmbedding({ targetKind: t.kind, targetId: t.id, modelId: 'm1', contentHash: t.hash, vector: t.id === f1.id ? v([1, 0]) : v([0, 1]) });
+  check(`(o/${label}) …and nothing once stored`, embeddingWork(store, 'm1').todo.length === 0);
+  store.updateMemoryValue(f2.id, '커밋은 사용자가 요청할 때만 한다');
+  const w2 = embeddingWork(store, 'm1');
+  check(`(o/${label}) a changed value is re-embedded`, w2.todo.length === 1 && w2.todo[0]!.id === f2.id);
+  store.deleteMemory({ id: f2.id });
+  check(`(o/${label}) a deleted fact's embedding is reported gone`, embeddingWork(store, 'm1').gone.some((g) => g.id === f2.id));
+  const stored = store.listMemoryEmbeddings({ modelId: 'm1' });
+  check(`(o/${label}) vectors round-trip as Float32Array`, stored.find((e) => e.targetId === f1.id)?.vector[0] === 1);
+  const scores = scoreEmbeddings(v([1, 0]), stored);
+  check(`(o/${label}) scoring and top-k`, topScores(scores, 1)[0]?.id === f1.id);
+  check(`(o/${label}) another model's rows are dropped on a model change`, store.deleteMemoryEmbeddings({ exceptModelId: 'm2' }) === stored.length && store.listMemoryEmbeddings({ modelId: 'm1' }).length === 0);
+  // fusion through the paged injection
+  // The target is the OLDEST row, so the recency fallback alone never reaches it.
+  const target = write(store, { scope: 'project', scopeKey: '/w/o', value: 'Slides use one red accent per page' });
+  const t0 = Date.now();
+  while (Date.now() === t0) { /* next millisecond */ }
+  const many = Array.from({ length: 30 }, (_, i) => write(store, { scope: 'project', scopeKey: '/w/o', value: `unrelated note ${i}` }));
+  const q = { sessionId: 's-o', tokenBudget: 60, cwd: '/w/o', queryText: '발표 자료 규칙' };
+  const without = retrievePagedInjection(store, q);
+  const withSem = retrievePagedInjection(store, { ...q, semanticScores: new Map([[target.id, 0.6], ...many.map((m) => [m.id, 0.05] as [string, number])]) });
+  check(
+    `(o/${label}) R59: a semantic match with no shared words reaches the tail under a tight budget`,
+    !without.items.some((i) => i.id === target.id) && withSem.items.some((i) => i.id === target.id),
+    `without=${without.items.some((i) => i.id === target.id)} with=${withSem.items.some((i) => i.id === target.id)} n=${withSem.items.length}`,
+  );
 });
 
 rmSync(TMP_DIR, { recursive: true, force: true });

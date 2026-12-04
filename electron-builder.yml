@@ -181,6 +181,21 @@ files:
   - '!shell/node_modules/eslint*/**'
   - '!shell/node_modules/@typescript-eslint/**'
   - '!shell/node_modules/**/*.map'
+  # memory-pages §9a: onnxruntime-web ships ~150 MB of variants (WebGPU, JSEP,
+  # JSPI, asyncify, the all-in-one bundles, sources). Semantic search uses only
+  # the plain WASM build: `onnxruntime-web/wasm` (ort.wasm.bundle.min.mjs) and
+  # ort-wasm-simd-threaded.wasm, read with fs and handed over as bytes. Verified
+  # 2026-12-04 by deleting exactly these files and running a session (24 MB left).
+  - '!shell/node_modules/onnxruntime-web/lib/**'
+  - '!shell/node_modules/onnxruntime-web/docs/**'
+  - '!shell/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.*'
+  - '!shell/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.*'
+  - '!shell/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jspi.*'
+  - '!shell/node_modules/onnxruntime-web/dist/ort.all*'
+  - '!shell/node_modules/onnxruntime-web/dist/ort.webgpu*'
+  - '!shell/node_modules/onnxruntime-web/dist/ort.jspi*'
+  - '!shell/node_modules/onnxruntime-web/dist/ort.node*'
+  - '!shell/node_modules/onnxruntime-web/dist/ort.bundle*'
   - '!shell/.next-prod/cache/**'
 
 # ---------------------------------------------------------------------------

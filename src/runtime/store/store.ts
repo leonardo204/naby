@@ -537,6 +537,12 @@ export type MemoryInjectionQuery = {
   /** HARD cap on injected memory tokens for this turn. */
   tokenBudget: number;
   /**
+   * memory-pages §9a R59: semantic similarity of facts / pages to this turn's
+   * words, computed by the caller from stored embeddings (id → cosine). Absent
+   * = lexical ranking only, exactly as before.
+   */
+  semanticScores?: ReadonlyMap<string, number>;
+  /**
    * Read ONLY these scopes (multi-agent-chat D6, MAC-M2). A conversation
    * participant reads its own `memoryScope` and nothing wider. Absent = every
    * scope the query can reach (session, project when projected, user, org when
@@ -923,6 +929,16 @@ export type MemoryActorContext = {
   reason?: string;
   sessionId?: string;
   groupId?: string;
+};
+
+/** memory-pages §9a R58: one stored embedding. `vector` is unit-length. */
+export type MemoryEmbedding = {
+  targetKind: 'fact' | 'page' | 'journal';
+  targetId: string;
+  modelId: string;
+  contentHash: string;
+  vector: Float32Array;
+  updatedAt: number;
 };
 
 /** memory-pages §4.1: the user note's length cap. */
@@ -2060,6 +2076,12 @@ export interface Store {
   clearMemoryRevisionValues(targetKind: MemoryRevisionTarget, targetId: string): void;
   /** R44: drop revisions older than `before`. Returns how many. */
   pruneMemoryRevisions(before: number): number;
+
+  /** memory-pages §9a R58: store / read / drop embeddings. */
+  putMemoryEmbedding(e: Omit<MemoryEmbedding, 'updatedAt'> & { updatedAt?: number }): void;
+  listMemoryEmbeddings(opts: { modelId: string; targetKind?: MemoryEmbedding['targetKind'] }): MemoryEmbedding[];
+  /** Drop embeddings: of other models (`exceptModelId`), of a model, or of given targets. */
+  deleteMemoryEmbeddings(sel: { modelId?: string; exceptModelId?: string; targetKind?: MemoryEmbedding['targetKind']; targetIds?: readonly string[] }): number;
 
   /** Run `fn` with every revision it causes labelled `ctx` (memory-pages §8.1).
    *  Store writes are synchronous, so the label cannot leak to another caller. */

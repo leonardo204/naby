@@ -31,6 +31,7 @@ import { isUserAuthored } from '../participants.js';
 import { RECOMMEND_BACKFILL_LIMIT, RECOMMEND_EVERY } from '../participant-recommend.js';
 import type {
   MemoryActorContext,
+  MemoryEmbedding,
   MemoryBriefMode,
   MemoryJournalEntry,
   MemoryJournalInput,
@@ -272,6 +273,7 @@ export class MemoryStore implements Store {
   private readonly journal: MemoryJournalEntry[] = [];
   private readonly revisions: MemoryRevision[] = [];
   private readonly actorStack: MemoryActorContext[] = [];
+  private readonly embeddings = new Map<string, MemoryEmbedding>();
 
   constructor() {
     // memory-pages R40 — the same recorder SqliteStore installs.
@@ -1407,6 +1409,33 @@ export class MemoryStore implements Store {
         this.revisions.splice(i, 1);
         n += 1;
       }
+    }
+    return n;
+  }
+
+  putMemoryEmbedding(e: Omit<MemoryEmbedding, 'updatedAt'> & { updatedAt?: number }): void {
+    this.embeddings.set(`${e.targetKind}\u0000${e.targetId}\u0000${e.modelId}`, {
+      ...e,
+      vector: new Float32Array(e.vector),
+      updatedAt: Math.trunc(e.updatedAt ?? Date.now()),
+    });
+  }
+
+  listMemoryEmbeddings(opts: { modelId: string; targetKind?: MemoryEmbedding['targetKind'] }): MemoryEmbedding[] {
+    return [...this.embeddings.values()]
+      .filter((e) => e.modelId === opts.modelId && (!opts.targetKind || e.targetKind === opts.targetKind))
+      .map((e) => ({ ...e, vector: new Float32Array(e.vector) }));
+  }
+
+  deleteMemoryEmbeddings(sel: { modelId?: string; exceptModelId?: string; targetKind?: MemoryEmbedding['targetKind']; targetIds?: readonly string[] }): number {
+    let n = 0;
+    for (const [k, e] of this.embeddings) {
+      if (sel.modelId && e.modelId !== sel.modelId) continue;
+      if (sel.exceptModelId && e.modelId === sel.exceptModelId) continue;
+      if (sel.targetKind && e.targetKind !== sel.targetKind) continue;
+      if (sel.targetIds && !sel.targetIds.includes(e.targetId)) continue;
+      this.embeddings.delete(k);
+      n += 1;
     }
     return n;
   }

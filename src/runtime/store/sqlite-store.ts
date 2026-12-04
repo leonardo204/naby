@@ -61,6 +61,7 @@ import type { ParticipantProfile } from '../participants.js';
 import { RECOMMEND_BACKFILL_LIMIT, RECOMMEND_EVERY } from '../participant-recommend.js';
 import type {
   MemoryActorContext,
+  MemoryEmbedding,
   MemoryBriefMode,
   MemoryJournalEntry,
   MemoryJournalInput,
@@ -394,7 +395,8 @@ function openSilently(path: string): DatabaseSyncType {
 // table so memory_items (and every gate and tier rule on it) is untouched. No
 // backfill here: filing existing facts into pages is a one-time runtime step
 // (`migrateMemoryToPages`) that records its own revisions.
-export const SCHEMA_VERSION = 19;
+// v20 (memory-pages §9a R58): memory_embeddings — one vector per (target, model).
+export const SCHEMA_VERSION = 20;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -600,6 +602,18 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
 CREATE INDEX IF NOT EXISTS memory_revisions_by_target ON memory_revisions (target_kind, target_id, at);
 CREATE INDEX IF NOT EXISTS memory_revisions_by_at ON memory_revisions (at);
 CREATE INDEX IF NOT EXISTS memory_revisions_by_group ON memory_revisions (group_id);
+
+-- v20 (memory-pages §9a R58). Unit-length float32 vectors as BLOBs.
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+  target_kind   TEXT NOT NULL,   -- fact | page | journal
+  target_id     TEXT NOT NULL,
+  model_id      TEXT NOT NULL,
+  content_hash  TEXT NOT NULL,
+  vector        BLOB NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (target_kind, target_id, model_id)
+);
+CREATE INDEX IF NOT EXISTS memory_embeddings_by_model ON memory_embeddings (model_id, target_kind);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
   name    TEXT PRIMARY KEY,
@@ -3626,6 +3640,66 @@ export class SqliteStore implements Store {
   pruneMemoryRevisions(before: number): number {
     this.assertOpen();
     const r = this.db.prepare('DELETE FROM memory_revisions WHERE at < ?').run(Math.trunc(before));
+    return Number(r.changes ?? 0);
+  }
+
+  putMemoryEmbedding(e: Omit<MemoryEmbedding, 'updatedAt'> & { updatedAt?: number }): void {
+    this.assertOpen();
+    const bytes = new Uint8Array(e.vector.buffer, e.vector.byteOffset, e.vector.byteLength);
+    this.db
+      .prepare(
+        `INSERT INTO memory_embeddings (target_kind, target_id, model_id, content_hash, vector, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(target_kind, target_id, model_id) DO UPDATE SET
+           content_hash = excluded.content_hash, vector = excluded.vector, updated_at = excluded.updated_at`,
+      )
+      .run(e.targetKind, e.targetId, e.modelId, e.contentHash, bytes, Math.trunc(e.updatedAt ?? Date.now()));
+  }
+
+  listMemoryEmbeddings(opts: { modelId: string; targetKind?: MemoryEmbedding['targetKind'] }): MemoryEmbedding[] {
+    this.assertOpen();
+    const rows = (
+      opts.targetKind
+        ? this.db.prepare('SELECT * FROM memory_embeddings WHERE model_id = ? AND target_kind = ?').all(opts.modelId, opts.targetKind)
+        : this.db.prepare('SELECT * FROM memory_embeddings WHERE model_id = ?').all(opts.modelId)
+    ) as { target_kind: string; target_id: string; model_id: string; content_hash: string; vector: Uint8Array; updated_at: number }[];
+    return rows.map((r) => {
+      const buf = r.vector;
+      const copy = new Uint8Array(buf.byteLength);
+      copy.set(buf);
+      return {
+        targetKind: r.target_kind as MemoryEmbedding['targetKind'],
+        targetId: r.target_id,
+        modelId: r.model_id,
+        contentHash: r.content_hash,
+        vector: new Float32Array(copy.buffer, 0, Math.floor(copy.byteLength / 4)),
+        updatedAt: Number(r.updated_at),
+      };
+    });
+  }
+
+  deleteMemoryEmbeddings(sel: { modelId?: string; exceptModelId?: string; targetKind?: MemoryEmbedding['targetKind']; targetIds?: readonly string[] }): number {
+    this.assertOpen();
+    const clauses: string[] = ['1 = 1'];
+    const params: string[] = [];
+    if (sel.modelId) {
+      clauses.push('model_id = ?');
+      params.push(sel.modelId);
+    }
+    if (sel.exceptModelId) {
+      clauses.push('model_id != ?');
+      params.push(sel.exceptModelId);
+    }
+    if (sel.targetKind) {
+      clauses.push('target_kind = ?');
+      params.push(sel.targetKind);
+    }
+    if (sel.targetIds) {
+      if (sel.targetIds.length === 0) return 0;
+      clauses.push(`target_id IN (${sel.targetIds.map(() => '?').join(',')})`);
+      params.push(...sel.targetIds);
+    }
+    const r = this.db.prepare(`DELETE FROM memory_embeddings WHERE ${clauses.join(' AND ')}`).run(...params);
     return Number(r.changes ?? 0);
   }
 
