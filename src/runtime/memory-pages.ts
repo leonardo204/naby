@@ -18,6 +18,7 @@
 
 import { DEFAULT_USER_ID, estimateTokens } from './memory-inject.js';
 import { looksLikeSecret, MEMORY_VALUE_MAX } from './tools.js';
+import { onMemoryFactCreated } from './memory-revisions.js';
 import type {
   MemoryBriefMode,
   MemoryItem,
@@ -566,3 +567,22 @@ export function memoryPageView(store: Store, pageId: string, revisionLimit = 50)
     .slice(0, revisionLimit);
   return { page, facts: ordered, revisions };
 }
+
+// ---------------------------------------------------------------------------
+// New facts go straight to their default page (memory-pages R1a)
+// ---------------------------------------------------------------------------
+
+/**
+ * Once the migration has run, a newly created fact is filed into its default
+ * page at once — `나` / `나비 작업 방식` / its project's page / the org page — so
+ * the page a person opens is complete. The filing job (§11) later suggests a
+ * better page; it never leaves a fact homeless.
+ */
+export function autoFileNewFact(store: Store, item: MemoryItem): void {
+  if (!fileableFact(item)) return;
+  if (!store.getSetting(MEMORY_PAGES_MIGRATED_KEY)) return;
+  fileIntoDefaultPage(store, item);
+}
+
+onMemoryFactCreated(autoFileNewFact);
+

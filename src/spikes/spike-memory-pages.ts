@@ -47,6 +47,20 @@ import {
   readBrief,
 } from '../runtime/memory-pages.js';
 import { laterChanges, revertMemoryRevision, revisionRevertible } from '../runtime/memory-revisions.js';
+import { composeSystemWithAnyMemory, isPagedMemory, retrievePagedInjection } from '../runtime/memory-pages-inject.js';
+import {
+  applyFiling,
+  filingCandidates,
+  filingTargets,
+  journalCandidates,
+  memoryJournalCursorKey,
+  MEMORY_FILING_CURSOR_KEY,
+  parseFiling,
+  parseJournal,
+  pruneJournal,
+  readTaxonomy,
+} from '../runtime/memory-filing.js';
+import { buildMemoryReadTools, MEMORY_READ_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME, MEMORY_JOURNAL_TOOL_NAME } from '../runtime/memory-tools.js';
 import { MemoryStore } from '../runtime/store/memory-store.js';
 import { SCHEMA_VERSION, SqliteStore } from '../runtime/store/sqlite-store.js';
 import type { MemoryItem, MemoryWriteRequest, Store } from '../runtime/store/store.js';
@@ -67,6 +81,20 @@ function onBothDrivers(body: (store: Store, label: string) => void): void {
     const store = make();
     try {
       body(store, label);
+    } finally {
+      store.close();
+    }
+  }
+}
+
+async function onBothDriversAsync(body: (store: Store, label: string) => Promise<void>): Promise<void> {
+  for (const [label, make] of [
+    ['MemoryStore', () => new MemoryStore()],
+    ['SqliteStore', () => new SqliteStore({ path: ':memory:' })],
+  ] as const) {
+    const store = make();
+    try {
+      await body(store, label);
     } finally {
       store.close();
     }
@@ -305,6 +333,8 @@ onBothDrivers((store, label) => {
   check(`(i/${label}) the org page is read-only`, !addUserFact(store, org.id, 'nope').ok);
 
   const loose = write(store, { provenance: STATED, value: 'not filed yet' });
+  check(`(j/${label}) R1a: a new fact after the migration is filed into its default page at once`, store.listMemoryMemberships([loose.id])[0]?.pageId === me.id);
+  moveFactsToPage(store, [loose.id], undefined); // the user takes it out of every page
   const tree = memoryTree(store);
   const meNode = tree.categories.find((c) => c.id === 'me')!.pages[0]!;
   check(
@@ -318,6 +348,131 @@ onBothDrivers((store, label) => {
   if (added.ok) store.setMemoryTierState(added.item.id, { tier: 'anchored', anchorOrigin: 'user' });
   const view = memoryPageView(store, me.id)!;
   check(`(j/${label}) §4.2: anchored facts come first and revisions are listed`, view.facts[0]?.tier === 'anchored' && view.revisions.length > 0);
+});
+
+
+// ---------------------------------------------------------------------------
+// (k) §9 page-shaped injection, (l) R51 the read tools
+// ---------------------------------------------------------------------------
+await onBothDriversAsync(async (store, label) => {
+  const q = (over: Record<string, unknown> = {}) => ({ sessionId: 's-k', tokenBudget: 2000, cwd: '/work/k', queryText: 'deploy pipeline', ...over });
+  // Before the migration: the old block.
+  const before = retrievePagedInjection(store, q());
+  check(`(k/${label}) before the migration the old block is used`, !isPagedMemory(before));
+  migrateMemoryToPages(store);
+  const empty = retrievePagedInjection(store, q());
+  check(`(k/${label}) migrated but nothing remembered: the system prompt is unchanged`, composeSystemWithAnyMemory('BASE', empty) === 'BASE');
+  const pinned = write(store, { provenance: STATED, value: 'Always answer in Korean' });
+  store.setMemoryTierState(pinned.id, { tier: 'anchored', anchorOrigin: 'user' });
+  const longFact = write(store, { provenance: STATED, value: 'Likes tables' });
+  const rule = write(store, { type: 'procedural', provenance: STATED, value: 'Run the tests before saying done' });
+  store.touchProject('/work/k');
+  const proj = write(store, { scope: 'project', scopeKey: '/work/k', value: 'The deploy pipeline uses GitHub Actions' });
+  const other = write(store, { scope: 'project', scopeKey: '/work/other', value: 'deploy pipeline of another project' });
+  const me = ensureFixedPage(store, 'me');
+  store.putMemoryPage({ id: me.id, category: 'me', slug: 'me', title: me.title, scope: 'user', scopeKey: 'local', userNote: 'Call me Leo' });
+  const page = store.putMemoryPage({ category: 'concepts', slug: 'deploy', title: 'Deploy pipeline', scope: 'user', scopeKey: 'local' });
+  const inj = retrievePagedInjection(store, q());
+  const text = composeSystemWithAnyMemory('BASE', inj) ?? '';
+  check(
+    `(k/${label}) briefs carry the pinned, long and procedural facts; the note leads`,
+    isPagedMemory(inj) && inj.pages.me.some((f) => f.id === pinned.id) && inj.pages.me.some((f) => f.id === longFact.id) &&
+      inj.pages.agent.some((f) => f.id === rule.id) && text.includes("(the user's own note) Call me Leo"),
+  );
+  check(
+    `(k/${label}) the relevant project fact is in the tail; another project's never`,
+    text.includes('GitHub Actions') && !text.includes('another project') && !inj.items.some((i) => i.id === other.id),
+  );
+  check(`(k/${label}) a matching page shows in the index with its id`, text.includes(`Deploy pipeline`) && text.includes(page.id));
+  check(`(k/${label}) brief facts are not repeated in the tail`, inj.items.filter((i) => i.id === pinned.id).length === 1);
+  const scoped = retrievePagedInjection(store, q({ scopes: ['project'] }));
+  check(`(k/${label}) a participant's narrowed read keeps the old block`, !isPagedMemory(scoped));
+  void proj;
+
+  // (l) tools
+  const tools = buildMemoryReadTools({ store, userId: 'local', cwd: '/work/k', orgId: 'default' });
+  const otherPage = store.listMemoryPages({ scope: 'project', scopeKey: '/work/other' })[0];
+  {
+    const read = await tools.executors[MEMORY_READ_TOOL_NAME]!({ page: me.id }, {} as never);
+    const byTitle = await tools.executors[MEMORY_READ_TOOL_NAME]!({ page: 'Deploy pipeline' }, {} as never);
+    const refused = otherPage ? await tools.executors[MEMORY_READ_TOOL_NAME]!({ page: otherPage.id }, {} as never) : { isError: true, content: '' };
+    const search = await tools.executors[MEMORY_SEARCH_TOOL_NAME]!({ query: 'deploy pipeline' }, {} as never);
+    store.appendMemoryJournal({ day: '2026-12-04', at: Date.now(), scope: 'user', scopeKey: 'local', title: 'Chose GitHub Actions', body: 'decided today', pageIds: [], memoryIds: [] });
+    const journal = await tools.executors[MEMORY_JOURNAL_TOOL_NAME]!({ days: 3 }, {} as never);
+    check(`(l/${label}) read: a page by id shows the note and pinned first`, !read.isError && read.content.includes('Call me Leo') && read.content.indexOf('[pinned]') < read.content.indexOf('Likes tables'));
+    check(`(l/${label}) read: a page by title`, !byTitle.isError && byTitle.content.includes('# Deploy pipeline'));
+    check(`(l/${label}) read: another project's page is refused`, !!refused.isError);
+    check(
+      `(l/${label}) search: says word match only; finds this project's fact and the page, not the other project's`,
+      search.content.startsWith('Search: word match only') && search.content.includes('GitHub Actions') && search.content.includes('memory page') && !search.content.includes('another project'),
+      search.content,
+    );
+    check(`(l/${label}) journal: marked as naby's unverified notes`, journal.content.includes('NOT verified') && journal.content.includes('Chose GitHub Actions'));
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// (m) §11 filing and journal rules
+// ---------------------------------------------------------------------------
+onBothDrivers((store, label) => {
+  const u1 = write(store, { provenance: STATED, value: 'Report format: conclusion first' });
+  const u2 = write(store, { provenance: STATED, value: 'Report format: sources at the end' });
+  const p1 = write(store, { scope: 'project', scopeKey: '/work/m', value: 'Deploys go through Actions' });
+  store.touchProject('/work/m');
+  migrateMemoryToPages(store);
+  const cands = filingCandidates(store);
+  check(`(m/${label}) candidates: facts sitting in default pages`, [u1.id, u2.id, p1.id].every((id) => cands.some((c) => c.fact.id === id)));
+  const target = store.putMemoryPage({ category: 'concepts', slug: 'reports', title: 'Reports', scope: 'user', scopeKey: 'local' });
+  const answer = JSON.stringify({
+    assignments: [
+      { fact: u1.id, newPage: { ref: 'n1', category: 'concepts', title: 'Report format', aliases: ['보고서'] } },
+      { fact: u2.id, newPageRef: 'n1' },
+      { fact: p1.id, page: target.id }, // R2: a project fact to a user page — dropped
+      { fact: 'not-offered', keep: true },
+      { fact: u1.id, page: target.id }, // second answer for the same fact — dropped
+    ],
+  });
+  const ops = parseFiling(answer, { candidates: cands, targets: (sc, k) => filingTargets(store, sc, k) });
+  check(
+    `(m/${label}) R70: the parser keeps one new page for two facts and drops the cross-scope move`,
+    ops.length === 1 && ops[0]!.kind === 'new' && (ops[0] as { factIds: string[] }).factIds.length === 2,
+    JSON.stringify(ops),
+  );
+  check(`(m/${label}) R70: me / agent / org categories are refused for a new page`, parseFiling(JSON.stringify({ assignments: [{ fact: u1.id, newPage: { category: 'org', title: 'x' } }] }), { candidates: cands, targets: (sc, k) => filingTargets(store, sc, k) }).length === 0);
+  check(`(m/${label}) broken JSON is no-op`, parseFiling('not json', { candidates: cands, targets: () => [] }).length === 0);
+  const applied = store.runAsMemoryActor({ actor: 'filing' }, () => applyFiling(store, ops));
+  const newPage = store.listMemoryPages({ category: 'concepts' }).find((p) => p.title === 'Report format');
+  check(
+    `(m/${label}) applied: the page exists, both facts moved, the move is labelled filing`,
+    applied.created === 1 && !!newPage && store.listMemoryMemberships([u1.id, u2.id]).every((m) => m.pageId === newPage.id) &&
+      store.listMemoryRevisions({ targetIds: [u1.id] })[0]?.actor === 'filing',
+  );
+  store.setSetting(MEMORY_FILING_CURSOR_KEY, String(Math.max(...cands.map((c) => c.fact.createdAt))));
+  check(`(m/${label}) the cursor stops the same facts being offered again`, filingCandidates(store).length === 0);
+  moveFactsToPage(store, [p1.id], undefined);
+  store.runAsMemoryActor({ actor: 'user' }, () => moveFactsToPage(store, [p1.id], store.listMemoryPages({ scope: 'project', scopeKey: '/work/m' })[0]!.id));
+  store.setSetting(MEMORY_FILING_CURSOR_KEY, '0');
+  check(`(m/${label}) a fact the user placed is not offered`, !filingCandidates(store).some((c) => c.fact.id === p1.id));
+
+  // journal
+  const sid = store.createSession('', 'j', '/work/m').sessionId;
+  store.appendMessage(sid, { role: 'user', content: 'We decided to ship on Friday' });
+  store.appendMessage(sid, { role: 'assistant', content: 'Noted.' });
+  const now = Date.now();
+  check(`(m/${label}) R11: a session active a moment ago is not due yet`, journalCandidates(store, now).length === 0);
+  const later = journalCandidates(store, now + 11 * 60_000);
+  check(`(m/${label}) R11: quiet for 10 minutes → due`, later.some((c) => c.sessionId === sid));
+  store.setSetting(memoryJournalCursorKey(sid), '1');
+  check(`(m/${label}) after the cursor moves it is not due`, !journalCandidates(store, now + 11 * 60_000).some((c) => c.sessionId === sid));
+  const parsed = parseJournal(
+    JSON.stringify({ entries: [{ title: 'Ship on Friday', body: 'Decided.', pages: [newPage!.id, 'nope'] }, { title: 'sk-ant-api03-' + 'x'.repeat(40), body: '' }] }),
+    { pageIds: new Set([newPage!.id]) },
+  );
+  check(`(m/${label}) R12: secrets dropped, unknown pages dropped`, parsed.length === 1 && parsed[0]!.pageIds.length === 1);
+  store.appendMemoryJournal({ day: '2026-01-01', at: now - 400 * 86_400_000, scope: 'user', scopeKey: 'local', title: 'old', body: '', pageIds: [], memoryIds: [] });
+  check(`(m/${label}) R16: entries past 180 days are pruned`, pruneJournal(store, now) === 1);
+  check(`(m/${label}) R30: the default taxonomy per language, a custom one wins`, readTaxonomy(store, 'ko').text.startsWith('# 기억 분류 규칙') && (store.setSetting('memory.taxonomy', 'mine'), readTaxonomy(store).text === 'mine'));
 });
 
 rmSync(TMP_DIR, { recursive: true, force: true });

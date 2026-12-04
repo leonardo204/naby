@@ -22,6 +22,7 @@
 // recorded and the history is never rewritten.
 
 import type {
+  MemoryActorContext,
   MemoryBriefMode,
   MemoryItem,
   MemoryPage,
@@ -69,6 +70,21 @@ export function pageSnapshot(page: MemoryPage): Record<string, unknown> {
 }
 
 const RECORDED = Symbol.for('naby.memoryRevisionsInstalled');
+
+/**
+ * A hook run after a fact is CREATED, inside the same actor label. memory-pages
+ * registers one that files the new fact into its default page (it cannot be
+ * imported here — memory-pages imports the tool layer, which would make the
+ * store drivers import it too). One hook; a later registration replaces it.
+ */
+type FactCreatedHook = (store: Store, item: MemoryItem) => void;
+const HOOK_KEY = Symbol.for('naby.memoryFactCreatedHook');
+export function onMemoryFactCreated(hook: FactCreatedHook | undefined): void {
+  (globalThis as Record<symbol, unknown>)[HOOK_KEY] = hook;
+}
+function factCreatedHook(): FactCreatedHook | undefined {
+  return (globalThis as Record<symbol, unknown>)[HOOK_KEY] as FactCreatedHook | undefined;
+}
 
 type Fn = (...args: never[]) => unknown;
 
@@ -126,7 +142,14 @@ export function installMemoryRevisions(store: Store): void {
       before = undefined;
     }
     const after = orig(req);
-    if (!before) recordFact('create', undefined, after);
+    if (!before) {
+      recordFact('create', undefined, after);
+      try {
+        factCreatedHook()?.(store, after);
+      } catch {
+        /* filing must never fail the write */
+      }
+    }
     else if (before.value !== after.value) recordFact('edit', before, after);
     else if (before.status !== after.status) recordFact(after.status === 'confirmed' ? 'confirm' : 'edit', before, after);
     return after;
@@ -442,4 +465,42 @@ export function revertMemoryRevision(
 /** Revisions that concern one target kind, for display. */
 export function revisionsFor(store: Store, kind: MemoryRevisionTarget, ids: readonly string[], limit = 100): MemoryRevision[] {
   return store.listMemoryRevisions({ targetKind: kind, targetIds: ids, limit });
+}
+
+/**
+ * A view of `store` whose every call runs labelled `ctx` (memory-pages §8.1).
+ * For ASYNC work — the memory jobs await a model between writes, so a single
+ * synchronous `runAsMemoryActor` cannot span them; labelling each call can.
+ */
+export function labelMemoryWrites<S extends Pick<Store, 'runAsMemoryActor'>>(store: S, ctx: MemoryActorContext): S {
+  if (typeof store.runAsMemoryActor !== 'function') return store;
+  return new Proxy(store, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      if (typeof value !== 'function' || prop === 'runAsMemoryActor' || prop === 'currentMemoryActor') {
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      }
+      return (...args: unknown[]) => target.runAsMemoryActor(ctx, () => (value as (...a: unknown[]) => unknown).apply(target, args));
+    },
+  });
+}
+
+/** Which actor a memory job's writes carry. */
+export function memoryJobActor(kind: string): MemoryActorContext {
+  switch (kind) {
+    case 'review':
+      return { actor: 'review' };
+    case 'tidy':
+      return { actor: 'tidy' };
+    case 'reflection':
+      return { actor: 'reflection' };
+    case 'archive':
+      return { actor: 'retention' };
+    case 'filing':
+      return { actor: 'filing' };
+    case 'journal':
+      return { actor: 'journal' };
+    default:
+      return { actor: 'system', reason: kind };
+  }
 }

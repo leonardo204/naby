@@ -11,6 +11,7 @@
 //                   an in-memory outbox and returns a receipt. This is exactly
 //                   the class of call the gate exists to guard.
 
+import { buildMemoryReadTools, type MemoryReader } from './memory-tools.js';
 import type { Executor, ToolOutput, ToolSchema } from './engine.js';
 import type {
   McpEntry,
@@ -396,6 +397,9 @@ export interface MemoryLearningSink {
   /** memory-auto-apply: the evidence rule's inputs and the write's side
    *  channels. ABSENT = the legacy proposal-only tool, byte for byte. */
   activation?: MemoryActivationSink;
+  /** memory-pages R51: present = this turn also gets naby_memory_read /
+   *  _search / _journal over the user's memory pages. */
+  reader?: MemoryReader;
 }
 
 /** What `naby_remember` needs to apply the evidence rule (specs/memory-auto-apply.md §2). */
@@ -1220,6 +1224,11 @@ export function buildToolset(
   if (memory) {
     toolSchemas.push(rememberSchema);
     executors[REMEMBER_TOOL_NAME] = makeRemember(memory);
+    if (memory.reader) {
+      const read = buildMemoryReadTools(memory.reader);
+      toolSchemas.push(...read.toolSchemas);
+      Object.assign(executors, read.executors);
+    }
   }
   if (checkin) {
     toolSchemas.push(checkinSchema);

@@ -27,7 +27,7 @@ import type {
   ToolSchema,
   VoicePort,
 } from './engine.js';
-import { composeSystemWithMemory, retrieveForInjection } from './memory-inject.js';
+import { composeSystemWithAnyMemory, retrievePagedInjection } from './memory-pages-inject.js';
 import {
   composeSystemWithSkills,
   retrieveSkillsForInjection,
@@ -423,8 +423,11 @@ export async function runTurn(opts: RunTurnOptions): Promise<EngineEvent[]> {
       injectOpts.userId = opts.memoryInjection.userId;
     if (opts.memoryInjection.orgId !== undefined)
       injectOpts.orgId = opts.memoryInjection.orgId;
-    const injected = retrieveForInjection(store, query, injectOpts);
-    effectiveSystem = composeSystemWithMemory(effectiveSystem, injected);
+    // memory-pages §9: naby's own read is page-shaped once the facts are filed
+    // (briefs, notes, page index, relevant facts); a participant's narrowed
+    // read and a store before the migration keep the ranked list.
+    const injected = retrievePagedInjection(store, query, injectOpts);
+    effectiveSystem = composeSystemWithAnyMemory(effectiveSystem, injected);
     // -- ACCESS RECORDING (P3-M10, memory-hygiene §2.1) --------------------
     //
     // SELECTION IS ACCESS. The retrieval above just decided these particular

@@ -111,6 +111,11 @@ export const OBSERVATION_RUNTIME_TOOLS: readonly string[] = [
   // (org-harness-sync §3.3). Loading instructions is not acting on them; what the
   // skill then does goes through its own, separately counted calls.
   'naby_skill_load',
+  // Reading the user's own memory pages, searching them, reading the journal
+  // (memory-pages R51) — reads of naby's own store, nothing leaves or changes.
+  'naby_memory_read',
+  'naby_memory_search',
+  'naby_memory_journal',
   // Harness built-ins that inspect or bookkeep. Deliberately NOT added to
   // `OBSERVATION_BUILTINS` in gate.ts: that list is the Phase-1 permission
   // allowlist, and widening what may RUN is a different decision from widening
