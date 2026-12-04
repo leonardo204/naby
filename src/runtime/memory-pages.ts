@@ -232,7 +232,8 @@ export function freeSlug(store: Store, base: string, category: string, scope: Me
 /** The single `me` / `agent` page, created on first need. Titles are the
  *  user-facing names in the app language; the client may show its own. */
 export function ensureFixedPage(store: Store, kind: 'me' | 'agent', title?: string): MemoryPage {
-  const found = store.listMemoryPages({ scope: 'user', scopeKey: USER_SCOPE_KEY, category: kind })[0];
+  // By slug: an imported reference page (Aside's USER.md) shares the category.
+  const found = store.listMemoryPages({ scope: 'user', scopeKey: USER_SCOPE_KEY, category: kind }).find((p) => p.slug === kind);
   if (found) return found;
   return store.putMemoryPage({
     category: kind,
@@ -407,7 +408,13 @@ export type AddFactResult = { ok: true; item: MemoryItem } | { ok: false; error:
  * R63: the user adds one line to a page. It is the user's own words, so it is
  * written `confirmed` at the `user` tier with basis `stated`, then filed.
  */
-export function addUserFact(store: Store, pageId: string, value: string, now: number = Date.now()): AddFactResult {
+export function addUserFact(
+  store: Store,
+  pageId: string,
+  value: string,
+  now: number = Date.now(),
+  opts: { basis?: string } = {},
+): AddFactResult {
   const page = store.getMemoryPage(pageId);
   if (!page || page.archivedAt !== undefined) return { ok: false, error: 'no such page' };
   if (categoryOf(page.category)?.readOnly) return { ok: false, error: 'this page is read-only' };
@@ -423,7 +430,7 @@ export function addUserFact(store: Store, pageId: string, value: string, now: nu
     type,
     key,
     value: text,
-    provenance: { source: 'user', basis: 'added in Settings › Memory', basisKind: 'stated' },
+    provenance: { source: 'user', basis: opts.basis ?? 'added in Settings › Memory', basisKind: 'stated' },
     confidence: 1,
     requestedStatus: 'confirmed',
   });

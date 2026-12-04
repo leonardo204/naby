@@ -60,6 +60,7 @@ import {
   pruneJournal,
   readTaxonomy,
 } from '../runtime/memory-filing.js';
+import { applyAsideImport, importedLines, mapAsidePath, parseAsidePage, planAsideImport, splitAsideEpisodic } from '../runtime/aside-memory.js';
 import { buildMemoryReadTools, MEMORY_READ_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME, MEMORY_JOURNAL_TOOL_NAME } from '../runtime/memory-tools.js';
 import { MemoryStore } from '../runtime/store/memory-store.js';
 import { SCHEMA_VERSION, SqliteStore } from '../runtime/store/sqlite-store.js';
@@ -407,6 +408,12 @@ await onBothDriversAsync(async (store, label) => {
       search.content.startsWith('Search: word match only') && search.content.includes('GitHub Actions') && search.content.includes('memory page') && !search.content.includes('another project'),
       search.content,
     );
+    let external = 0;
+    const asidePage = store.putMemoryPage({ category: 'concepts', slug: 'aside-x', title: 'From Aside', scope: 'user', scopeKey: 'local', origin: 'aside', importedBody: 'imported text' });
+    const ext = buildMemoryReadTools({ store, userId: 'local', cwd: '/work/k', onExternalRead: () => (external += 1) });
+    await ext.executors[MEMORY_READ_TOOL_NAME]!({ page: asidePage.id }, {} as never);
+    await ext.executors[MEMORY_READ_TOOL_NAME]!({ page: me.id }, {} as never);
+    check(`(l/${label}) R89: reading an Aside page marks the turn external; a naby page does not`, external === 1);
     check(`(l/${label}) journal: marked as naby's unverified notes`, journal.content.includes('NOT verified') && journal.content.includes('Chose GitHub Actions'));
   }
 });
@@ -473,6 +480,63 @@ onBothDrivers((store, label) => {
   store.appendMemoryJournal({ day: '2026-01-01', at: now - 400 * 86_400_000, scope: 'user', scopeKey: 'local', title: 'old', body: '', pageIds: [], memoryIds: [] });
   check(`(m/${label}) R16: entries past 180 days are pruned`, pruneJournal(store, now) === 1);
   check(`(m/${label}) R30: the default taxonomy per language, a custom one wins`, readTaxonomy(store, 'ko').text.startsWith('# 기억 분류 규칙') && (store.setSetting('memory.taxonomy', 'mine'), readTaxonomy(store).text === 'mine'));
+});
+
+
+// ---------------------------------------------------------------------------
+// (n) §12a Aside import (pure rules + apply)
+// ---------------------------------------------------------------------------
+{
+  const page = '# Table Style\n\n---\nslug: table-style\ntitle: Table style rules\naliases:\n  - 표 정책\n  - tables\ncategory: concepts\n---\n\n## Current\n\n- Tables span the full width\n**Cells**: no running sentences\n\n## History\n\n- 2026-10-01: noted\n';
+  const p = parseAsidePage(page);
+  check('(n) frontmatter after the H1: slug, title, aliases', p.h1 === 'Table Style' && p.front.slug === 'table-style' && p.front.title === 'Table style rules' && p.front.aliases.join('|') === '표 정책|tables');
+  const ep = splitAsideEpisodic('2026-12-04', '# 2026-12-04\n\n## 09:49 First thing\n\nbody one\n\n## 10:00 Second thing\nbody two\n');
+  check('(n) a day file splits into its ## HH:MM entries', ep.length === 2 && ep[0]!.time === '09:49' && ep[1]!.title === 'Second thing' && ep[1]!.body === 'body two');
+  check(
+    '(n) R88 mapping: USER/MEMORY briefs, sites→services, episodic→journal, routines, TAXONOMY and dot files skipped',
+    mapAsidePath('USER.md').kind === 'brief' && (mapAsidePath('sites/figma.com.md') as { category: string }).category === 'services' &&
+      mapAsidePath('episodic/2026-12-04.md').kind === 'journal' && mapAsidePath('routines/x/MEMORY.md').kind === 'routine' &&
+      mapAsidePath('TAXONOMY.md').kind === 'skip' && mapAsidePath('.history.jsonl').kind === 'skip',
+  );
+  check('(n) R91 the promotable lines are the Current section, bold stripped', JSON.stringify(importedLines(page)) === JSON.stringify(['Tables span the full width', 'Cells: no running sentences']));
+}
+onBothDrivers((store, label) => {
+  store.touchProject('/w/naby');
+  migrateMemoryToPages(store);
+  const files = [
+    { path: 'USER.md', text: '# User Briefing\n\n## Profile\n\n**Location**: Incheon\n', sha256: 'u1' },
+    { path: 'concepts/table-style.md', text: '# Tables\n\n---\ntitle: Table style rules\ncategory: concepts\n---\n\n## Current\n- full width\n', sha256: 't1' },
+    { path: 'projects/naby.md', text: '# naby\n\n---\nslug: naby\ntitle: naby app\n---\n\nRepo: `/w/naby`\n', sha256: 'n1' },
+    { path: 'projects/other.md', text: '# Other\n\n---\ntitle: Something else\n---\n', sha256: 'o1' },
+    { path: 'routines/r1/MEMORY.md', text: '# Job\n', sha256: 'r1' },
+    { path: 'episodic/2026-12-04.md', text: '## 09:00 Did a thing\nok\n', sha256: 'e1' },
+  ];
+  const plan = planAsideImport(files, { projects: [{ cwd: '/w/naby', title: 'naby' }], imported: [] });
+  const naby = plan.items.find((i) => i.path === 'projects/naby.md')!;
+  const other = plan.items.find((i) => i.path === 'projects/other.md')!;
+  check(`(n/${label}) a project page that names the folder joins that project; others go to external-projects`, naby.scope === 'project' && naby.scopeKey === '/w/naby' && other.category === 'external-projects');
+  const factsBefore = store.listTieredMemory().length + store.getScopedMemory('user', 'local', { status: 'proposed' }).length;
+  const enabled = new Set(['me', 'concepts', 'projects', 'external-projects', 'journal']);
+  const r = store.runAsMemoryActor({ actor: 'import-aside' }, () => applyAsideImport(store, plan, new Map(files.map((f) => [f.path, f])), enabled));
+  const asidePages = store.listMemoryPages().filter((p) => p.origin === 'aside');
+  check(
+    `(n/${label}) R89 apply: pages with the text as body, origin aside; NO fact rows; routines left out`,
+    r.created === 4 && asidePages.length === 4 && asidePages.every((p) => !!p.importedBody) &&
+      store.listTieredMemory().length + store.getScopedMemory('user', 'local', { status: 'proposed' }).length === factsBefore &&
+      !asidePages.some((p) => p.importRef === 'routines/r1/MEMORY.md'),
+  );
+  check(`(n/${label}) journal entries come in with origin aside`, store.listMemoryJournal().some((e) => e.origin === 'aside' && e.title === 'Did a thing'));
+  check(`(n/${label}) the fixed 나 page is still found by slug next to the Aside USER.md page`, ensureFixedPage(store, 'me').slug === 'me');
+  // R93 re-import: one changed, one gone, journal not duplicated.
+  const files2 = files.filter((f) => f.path !== 'projects/other.md').map((f) => (f.path === 'concepts/table-style.md' ? { ...f, text: f.text + '- more\n', sha256: 't2' } : f));
+  const plan2 = planAsideImport(files2, { projects: [{ cwd: '/w/naby', title: 'naby' }], imported: store.listMemoryPages().filter((p) => p.origin === 'aside') });
+  check(
+    `(n/${label}) R93 re-import: changed / unchanged / removed are told apart`,
+    plan2.items.find((i) => i.path === 'concepts/table-style.md')?.status === 'changed' &&
+      plan2.items.find((i) => i.path === 'USER.md')?.status === 'unchanged' && plan2.removed.length === 1,
+  );
+  const r2 = applyAsideImport(store, plan2, new Map(files2.map((f) => [f.path, f])), enabled);
+  check(`(n/${label}) …updated 1, archived 1, journal not duplicated`, r2.updated === 1 && r2.archived === 1 && r2.journal === 0, JSON.stringify(r2));
 });
 
 rmSync(TMP_DIR, { recursive: true, force: true });

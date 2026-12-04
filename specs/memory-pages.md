@@ -2,7 +2,7 @@
 id: memory-pages
 title: 기억 문서 — 기억을 주제별 문서와 일지로 묶어 사용자가 직접 관리한다
 type: design
-version: 0.5.0
+version: 0.6.0
 status: active
 scope: 지금의 사실 단위 기억(memory_items)을 그대로 두고, 그 위에 주제 문서·날짜별 일지·매 턴 읽는 요약 문서 둘·분류 규칙을 더하는 설계. 정본은 app.db에 둔다(2026-12-04 사용자 결정, A안). 모든 기억 변경의 수정 이력과 되돌리기, 설정 › 기억의 트리 화면과 문서 편집기, 기억 작업 세션의 새 작업(분류·일지), 주입 방식의 변경, 기존 기억 734개의 이전, Markdown 내보내기·들여오기, 조직 범위 문서, Aside 기억 가져오기, 의미 검색(로컬 임베딩)을 다룬다. 쓰기 게이트·근거 규칙·모델 검수·단계(단기·장기·고정)·보존 기간은 바꾸지 않는다.
 related: [memory-tiers, memory-worker, memory-auto-apply, user-instructions, phase-1_5-memory-contracts, phase-3-memory-hygiene, phase-3-continuous-learning, cross-project-context, settings-ia-reorg, multi-agent-chat, org-harness-sync, browser-access]
@@ -461,6 +461,19 @@ EmbeddingGemma-300m(4비트 약 180MB, 768차원)은 Gemma 약관에 동의해�
 - **남은 것.** Aside에서 가져온 문서를 `naby_memory_read`로 읽은 턴은 외부 내용이 들어온 턴으로 쳐야 한다(R89, memory-auto-apply R4). 지금은 도구 이름으로만 판정해서 잡지 못한다. Aside 가져오기(MP-M2b)를 만들 때 함께 고친다.
 - **검증.** `spike:memory-pages` 112/112(주입·도구·분류·일지 규칙 포함), 회귀 스파이크 02·autonomy·memory-tiers·memory-auto-apply·participants·participant-round·round-loop·f105·golden·learn·reflection·hygiene·memory-worker 통과. 셸 `memoryPageJobs.test.ts` 5건(가짜 모델로 두 실행기, 할 일이 없으면 호출 없음, 분류 규칙·설정 액션), 화면 테스트 3건, 셸 전체 5452건.
 
+### 13.6 MP-M2b 구현에서 정한 것 (2026-12-04)
+
+- **Aside 형식 읽기.** 런타임 `aside-memory.ts`(순수): H1 뒤의 frontmatter, `## HH:MM` 일지 항목, 경로 → 분류 매핑(R88), 가져오기 계획(새것·바뀐 것·그대로·사라진 것), 적용, 올릴 수 있는 줄 뽑기. 셸 `asideMemoryImport.ts`: 폴더 찾기, 읽기, 미리 보기, 적용, 팝업 상태, 줄 올리기, `/api/memory`의 `aside.detect`·`aside.preview`·`aside.import`·`aside.prompt`·`aside.lines`·`aside.promote`.
+- **폴더 찾기와 읽기(R85를 좁힘).** Aside CLI가 있으면 `aside memory path`로 폴더를 알아내고, 없으면 `~/.aside/u/<n>/memory`를 쓴다. 파일은 그 폴더에서 직접 읽는다. CLI의 `memory show`는 파일마다 프로세스를 하나씩 띄우기 때문이다. 점으로 시작하는 경로, `TAXONOMY.md`, 512KB가 넘는 파일은 뺀다.
+- **프로젝트 연결(R88 보강).** 이름이 같은 naby 프로젝트를 먼저 보고, 없으면 본문에 가장 많이 나오는 프로젝트 경로로 연결한다. 실제 데이터에서 `naby` 문서는 AX-TF 프로젝트에 연결됐다. naby 저장소가 naby 프로젝트 목록에 없고, 본문에 AX-TF 폴더 안의 발표 자료 경로가 있기 때문이다.
+- **믿음의 정도(R89~R91).** 가져온 내용은 문서 본문(`importedBody`)이고 사실 행은 만들지 않는다. 문서 보기에 줄 목록과 "내 기억으로" 버튼이 있다. 고른 줄은 `user` 등급 사실이 되어 `나`·`나비 작업 방식`(USER.md·MEMORY.md 줄) 또는 그 문서에 들어가고, 이력에 `import-aside`로 남는다. R91의 둘째 문장(모델이 USER.md·MEMORY.md를 기억 후보로 나눠 묶음으로 올리기)은 하지 않았다. 줄 단위로 고르는 것으로 충분한지 써 본 뒤 정한다.
+- **외부 내용 표시(R89, MP-M3에서 남긴 것).** `naby_memory_read`로 Aside 문서를 읽거나 Aside 일지를 읽으면 그 턴을 외부 내용이 들어온 턴으로 친다(`MemoryReader.onExternalRead` → `turnExternal.seen`). 그 뒤 `naby_remember`는 사용자 확인을 기다린다.
+- **고정 문서와의 충돌.** Aside의 USER.md·MEMORY.md 참고 문서는 `me`·`agent` 분류에 함께 들어간다. 고정 문서는 slug(`me`·`agent`)로 찾게 바꿔서 섞이지 않게 했다.
+- **화면.** 앱 시작 8초 뒤 한 번 뜨는 팝업(가져오기·나중에·가져오지 않기), 미리 보기 창(분류별 체크, 예약 작업 기록은 기본으로 꺼짐, 외부 출처 안내), 설정 › 기억의 "Aside 기억 가져오기" 버튼(Aside가 있을 때만), 가져온 문서의 줄 목록.
+- **조직 문서(§7.4).** `orgMemoryPages.ts`가 확인된 조직 패키지의 `memory/` 폴더를 읽어 "조직 공용" 문서로 동기화한다(새 버전이면 갱신, 빠진 문서는 보관, 이력은 `org-sync`). 부팅 때와 조직 하네스 동기화 뒤에 돈다. 지금 패키지에는 폴더가 없어 아무것도 생기지 않는다.
+- **실제 데이터로 미리 돌린 결과(DB 사본, Aside 폴더는 읽기만).** 파일 111개, 주제 문서 51개(USER·MEMORY 포함, 예약 작업 기록 4개 제외), 일지 55일치 320개. 적용 0.19초. 프로젝트 문서 21개 중 7개가 naby 프로젝트에 연결되고 14개는 "다른 곳의 프로젝트"로 갔다. USER.md에서 올릴 수 있는 줄은 31개다.
+- **검증.** `spike:memory-pages` 130/130(Aside 규칙·적용·다시 가져오기·외부 표시 포함), 셸 `asideMemoryImport.test.ts` 4건(가짜 Aside 홈, 줄 올리기, 팝업 규칙, 조직 동기화), `asideImport.test.tsx` 2건, 셸 전체 5458건.
+
 ## 14. 마일스톤
 
 | 단계 | 내용 | 모델 호출 |
@@ -468,7 +481,7 @@ EmbeddingGemma-300m(4비트 약 180MB, 768차원)은 Gemma 약관에 동의해�
 | MP-M1 ✅ | 스키마 v19, 이력(R40~R45), 문서와 요약 문서(코드 계산), 이전(§13.2), `/api/memory` 액션 — 2026-12-04 구현(§13.3) | 없음 |
 | MP-M2 ✅ | 기억 화면 트리·문서 보기·편집·이동·이력·되돌리기(§10) — 2026-12-04 구현(§13.4) | 없음 |
 | MP-M3 ✅ | 주입 변경(§9), 새 도구 셋, `filing`·`journal` 작업(§11), 분류 규칙 편집(§7) — 2026-12-04 구현(§13.5) | 있음 |
-| MP-M2b | Aside 기억 가져오기(§12a): 찾기, 팝업, 미리 보기, 적용, 다시 가져오기. 조직 범위 문서(§7.4) | 후보 나누기만 있음 |
+| MP-M2b ✅ | Aside 기억 가져오기(§12a): 찾기, 팝업, 미리 보기, 적용, 다시 가져오기. 조직 범위 문서(§7.4) — 2026-12-04 구현(§13.6) | 없음 |
 | MP-M3b | 의미 검색(§9a): 모델 비교(R57), 내려받기, 색인, 하이브리드 순위 | 없음(로컬 모델) |
 | MP-M4 | Markdown 내보내기·들여오기(§12) | 없음 |
 
@@ -531,6 +544,7 @@ MP-M1과 M2만 끝나도 사용자는 지금의 기억을 문서 단위로 보�
 
 ## 변경 이력
 
+- 0.6.0 (2026-12-04) — MP-M2b 구현(§13.6). 폴더는 직접 읽고, 프로젝트는 이름을 먼저 맞춘다. Aside 문서를 읽은 턴을 외부 내용 턴으로 친다.
 - 0.5.0 (2026-12-04) — MP-M3 구현(§13.5). 새 사실은 바로 기본 문서로 가게 바꿨다(R1a).
 - 0.4.0 (2026-12-04) — MP-M2 구현(§13.4). 트리와 문서 보기를 설정 위에 뜨는 창으로 둔 결정(R67), 묶음 되돌리기를 미리 알리고 한 번 더 묻는 규칙(R68)을 더했다.
 - 0.3.1 (2026-12-04) — 사용자 결정: 요약 문서 상한을 600에서 2,000토큰으로 올리고 설정에서 500~4,000으로 고칠 수 있게 했다(R22, §9).

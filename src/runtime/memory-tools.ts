@@ -33,6 +33,10 @@ export type MemoryReader = {
   userId: string;
   cwd?: string;
   orgId?: string;
+  /** memory-pages R89: called when a read brings imported (Aside) text into the
+   *  turn — the engine then treats the turn as one with outside content, so a
+   *  `naby_remember` after it waits for the user (memory-auto-apply R4). */
+  onExternalRead?: () => void;
   /** Semantic search, when the embeddings are ready (MP-M3b). Absent = lexical. */
   semanticSearch?: (query: string, limit: number) => { id: string; score: number }[] | undefined;
 };
@@ -136,6 +140,7 @@ export function makeMemoryRead(reader: MemoryReader): Executor {
     if (!page || !pageReadable(reader, page)) {
       return { content: `No memory page "${ref}" is readable here (only the user's pages, the organization's and this project's).`, isError: true };
     }
+    if (page.origin === 'aside') reader.onExternalRead?.();
     return { content: renderPageForModel(reader, page) };
   };
 }
@@ -231,6 +236,7 @@ export function makeMemoryJournal(reader: MemoryReader, now: () => number = Date
       .listMemoryJournal({ since, ...(page ? { pageId: page } : {}), limit: 300 })
       .filter((e) => e.scope !== 'project' || e.scopeKey === reader.cwd);
     if (entries.length === 0) return { content: `naby's journal has no entries for the last ${days} day(s).` };
+    if (entries.some((e) => e.origin === 'aside')) reader.onExternalRead?.();
     const byDay = new Map<string, MemoryJournalEntry[]>();
     for (const e of entries) byDay.set(e.day, [...(byDay.get(e.day) ?? []), e]);
     const out = ["naby's journal — naby's own notes, NOT verified facts:"];

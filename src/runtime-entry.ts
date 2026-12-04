@@ -2042,6 +2042,22 @@ export {
   type ParsedJournalEntry,
 } from './runtime/memory-filing.js';
 export {
+  parseAsidePage,
+  splitAsideEpisodic,
+  mapAsidePath,
+  matchAsideProject,
+  planAsideImport,
+  applyAsideImport,
+  asidePlanCategory,
+  importedLines,
+  ASIDE_DEFAULT_OFF,
+  type AsideFile,
+  type AsidePlan,
+  type AsidePlanItem,
+  type AsideApplyResult,
+  type ProjectRef,
+} from './runtime/aside-memory.js';
+export {
   composeSystemWithAnyMemory,
   isPagedMemory,
   retrievePagedInjection,
