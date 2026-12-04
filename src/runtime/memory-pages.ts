@@ -238,13 +238,38 @@ export function ensureFixedPage(store: Store, kind: 'me' | 'agent', title?: stri
   return store.putMemoryPage({
     category: kind,
     slug: kind,
-    title: title ?? (kind === 'me' ? '나' : '나비 작업 방식'),
+    title: title ?? (kind === 'me' ? '사용자' : '나비 작업 방식'),
     scope: 'user',
     scopeKey: USER_SCOPE_KEY,
   });
 }
 
 /** The project's page (category `projects`, slug `project`), created on first need. */
+/**
+ * 2026-12-04: the `me` page is called `사용자`, not `나`. A stored title still
+ * reading `나` (the old default — the user never typed it) is renamed; a title
+ * the user chose is left alone. The title is what the model sees as the page
+ * name and what the Markdown export writes. Idempotent.
+ */
+export function renameLegacyMePage(store: Store): boolean {
+  const page = store.listMemoryPages({ scope: 'user', scopeKey: USER_SCOPE_KEY, category: 'me' }).find((p) => p.slug === 'me');
+  if (!page || page.title !== '나') return false;
+  store.putMemoryPage({
+    id: page.id,
+    slug: page.slug,
+    category: page.category,
+    title: '사용자',
+    aliases: page.aliases,
+    scope: page.scope,
+    scopeKey: page.scopeKey,
+    ...(page.description !== undefined ? { description: page.description } : {}),
+    ...(page.userNote !== undefined ? { userNote: page.userNote } : {}),
+    origin: page.origin,
+    userCreated: page.userCreated,
+  });
+  return true;
+}
+
 export function ensureProjectPage(store: Store, cwd: string, title: string): MemoryPage {
   const found = store
     .listMemoryPages({ scope: 'project', scopeKey: cwd, category: 'projects' })
@@ -442,6 +467,35 @@ export function addUserFact(
 // The tree and the page view (§10)
 // ---------------------------------------------------------------------------
 
+/**
+ * memory-pages R91e (2026-12-04): an Aside page that has a naby counterpart is
+ * MERGED into it, not shown beside it — USER.md and `me/*` into `나`,
+ * MEMORY.md and `agent/*` into `나비 작업 방식`, a project page into that
+ * project's page. The page row stays (it holds the file's text and the
+ * re-import bookkeeping) but is not a node of the tree; its lines live on the
+ * counterpart, and the counterpart's view lists its text as a source.
+ */
+export function isMergedAsidePage(p: Pick<MemoryPage, 'origin' | 'category'>): boolean {
+  return p.origin === 'aside' && (p.category === 'me' || p.category === 'agent' || p.category === 'projects');
+}
+
+/** The naby page a merged Aside page belongs to (R91e). */
+export function mergedAsideTarget(store: Store, p: MemoryPage): MemoryPage {
+  if (p.category === 'me' || p.category === 'agent') return ensureFixedPage(store, p.category);
+  const own = store.listMemoryPages({ scope: 'project', scopeKey: p.scopeKey, category: 'projects' }).find((x) => x.slug === 'project' && x.archivedAt === undefined);
+  return own ?? ensureProjectPage(store, p.scopeKey, p.scopeKey.split(/[\\/]/).filter(Boolean).pop() ?? p.scopeKey);
+}
+
+/** The merged Aside pages whose counterpart is `target` (R91e). */
+export function mergedAsideSources(store: Store, target: MemoryPage): MemoryPage[] {
+  const fixed = (target.category === 'me' || target.category === 'agent') && target.slug === target.category && target.scope === 'user';
+  const project = target.category === 'projects' && target.slug === 'project';
+  if (!fixed && !project) return [];
+  return store
+    .listMemoryPages({ scope: target.scope, scopeKey: target.scopeKey, category: target.category })
+    .filter((p) => p.id !== target.id && p.archivedAt === undefined && isMergedAsidePage(p));
+}
+
 export type TreePage = {
   id: string;
   category: string;
@@ -469,7 +523,7 @@ function liveFiledFacts(store: Store): { facts: MemoryItem[]; memberships: Map<s
 }
 
 export function memoryTree(store: Store): MemoryTree {
-  const pages = store.listMemoryPages();
+  const pages = store.listMemoryPages().filter((p) => !isMergedAsidePage(p));
   const { facts, memberships } = liveFiledFacts(store);
   const count = new Map<string, { facts: number; anchored: number }>();
   const unfiled = new Map<string, { scope: MemoryScope; scopeKey: string; count: number }>();
@@ -533,6 +587,8 @@ export type PageView = {
   page: MemoryPage;
   facts: (MemoryItem & { brief: MemoryBriefMode })[];
   revisions: MemoryRevision[];
+  /** R91e: the Aside files merged into this page, with their text. */
+  sources?: { id: string; title: string; importRef?: string; body: string }[];
 };
 
 /** One page as the settings screen shows it. `pageId` may also be the
@@ -572,7 +628,10 @@ export function memoryPageView(store: Store, pageId: string, revisionLimit = 50)
   ]
     .sort((a, b) => b.at - a.at)
     .slice(0, revisionLimit);
-  return { page, facts: ordered, revisions };
+  const sources = pageId.startsWith('unfiled:')
+    ? []
+    : mergedAsideSources(store, page).map((p) => ({ id: p.id, title: p.title, ...(p.importRef ? { importRef: p.importRef } : {}), body: p.importedBody ?? '' }));
+  return { page, facts: ordered, revisions, ...(sources.length ? { sources } : {}) };
 }
 
 // ---------------------------------------------------------------------------

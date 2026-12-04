@@ -1,7 +1,7 @@
 ---
 id: settings-ia-reorg
 type: design
-version: 0.1.3
+version: 0.1.4
 status: implemented
 scope: 설정 모달의 정보 구조 재편 — 의도별 내비게이션 재그룹(일반/프로바이더/연결/나비/기억/하네스/권한/정보), 기억 결정 대기함(내비 배지는 IA-3c에서 뗐다), 성장 패널의 대시보드 분리(리포트 오버레이), 프로바이더 탭 분할. 개별 기능의 동작은 바꾸지 않는다 — 배치와 노출만 바꾼다.
 related:
@@ -14,7 +14,7 @@ related:
   - chat-connection-status
   - user-instructions
   - agy-subagent
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # 설정 정보 구조 재편
@@ -165,5 +165,6 @@ IA-3a의 툴팁으로도 배지는 읽히지 않았다. 사용자는 기억 행�
 
 ## 변경 이력
 
+- 0.1.4 (2026-12-04) — 역참조: 기억 탭(§3.3)을 숫자 카드 4개와 하위 탭 5개(개요·확인할 것·기억 문서·학습 설정·문체)로 다시 짰다. 자세한 것은 memory-pages R67a. 확인할 것이 있으면 그 탭이 먼저 열린다.
 - 0.1.2 (2026-10-16): multi-agent-chat 참조·개정 표시를 더했다(related 포함).
 - 0.1.1(2026-10-08): `related`에 chat-connection-status를 더했다. 채팅 상태 줄이 설정 창을 하네스 칸으로 바로 연다(`OpenSettings`의 `section`). 칸 구성은 바꾸지 않았다.

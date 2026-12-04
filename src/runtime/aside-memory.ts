@@ -11,14 +11,16 @@
 // This module reads that shape and plans an import: which naby page each file
 // becomes (R88), whether it is new / changed / unchanged / gone since the last
 // import (R93), and how a day file splits into journal entries. Applying the
-// plan writes PAGES with the text as `importedBody` (origin `aside`) — never
-// fact rows: Aside's text is external (R89). A line becomes the user's own
-// memory only when the user picks it (R91, `promoteImportedLine`).
+// plan writes PAGES with the text as `importedBody` (origin `aside`), and
+// `applyAsideFacts` then turns their lines into memory on the matching naby
+// pages (R91a, 2026-12-04): importing means naby uses it. Overlaps and
+// conflicts with existing memory are settled by the tidy pass.
 //
 // No filesystem here: the shell reads the folder and hands over the files.
 
-import { freeSlug, slugify, USER_SCOPE_KEY, ensureFixedPage, ensureProjectPage } from './memory-pages.js';
-import type { MemoryPage, MemoryScope, Store } from './store/store.js';
+import { freeSlug, isMergedAsidePage, mergedAsideTarget, slugify, USER_SCOPE_KEY, ensureFixedPage, ensureProjectPage } from './memory-pages.js';
+import { matchCandidates } from './memory-consolidation.js';
+import type { MemoryItem, MemoryPage, MemoryScope, Store } from './store/store.js';
 
 export type AsideFile = { path: string; text: string; sha256: string };
 
@@ -251,7 +253,7 @@ function entryTime(day: string, time: string): number {
   return new Date(y!, (m ?? 1) - 1, d ?? 1, hh ?? 0, mm ?? 0).getTime();
 }
 
-export type AsideApplyResult = { created: number; updated: number; archived: number; journal: number };
+export type AsideApplyResult = { created: number; updated: number; archived: number; journal: number; pageIds: string[] };
 
 /**
  * Apply a plan (R89, R93). `enabled` = the categories the user kept on.
@@ -267,7 +269,7 @@ export function applyAsideImport(
   enabled: ReadonlySet<string>,
   now: number = Date.now(),
 ): AsideApplyResult {
-  const r: AsideApplyResult = { created: 0, updated: 0, archived: 0, journal: 0 };
+  const r: AsideApplyResult = { created: 0, updated: 0, archived: 0, journal: 0, pageIds: [] };
   const existingJournal = new Set(
     store
       .listMemoryJournal()
@@ -318,10 +320,11 @@ export function applyAsideImport(
     if (item.pageId && store.getMemoryPage(item.pageId)) {
       const prev = store.getMemoryPage(item.pageId)!;
       store.putMemoryPage({ id: prev.id, slug: prev.slug, ...common });
+      r.pageIds.push(prev.id);
       r.updated += 1;
     } else {
       const slug = freeSlug(store, `aside-${slugify(item.path.replace(/\.md$/, ''))}`.slice(0, 60), category, item.scope, item.scopeKey);
-      store.putMemoryPage({ slug, ...common });
+      r.pageIds.push(store.putMemoryPage({ slug, ...common }).id);
       r.created += 1;
     }
   }
@@ -331,19 +334,206 @@ export function applyAsideImport(
   return r;
 }
 
-/** The lines of an imported page a user may promote (R91): bullets and
- *  non-heading paragraphs of `## Current` (or the whole body), trimmed. */
+/** Aside's own lines in a page: bullets and paragraphs of `## Current` (or the
+ *  whole body), headings, rules, tables and very short lines left out. The
+ *  Markdown inside a line (`**label**:`, `code`) is kept — Settings renders it. */
 export function importedLines(text: string): string[] {
   const { body } = parseAsidePage(text);
   const cur = /(^|\n)## Current\s*\n([\s\S]*?)(\n## |\s*$)/.exec(body);
   const src = cur ? cur[2]! : body;
   const out: string[] = [];
   for (const raw of src.split('\n')) {
-    const l = raw.replace(/^\s*[-*]\s+/, '').trim();
-    if (!l || l.startsWith('#') || l === '---') continue;
-    out.push(l.replace(/\*\*/g, ''));
+    const l = raw.replace(/^\s*(?:[-*+]|\d+\.)\s+/, '').replace(/^>\s*/, '').trim();
+    if (!l || l.startsWith('#') || /^-{3,}$/.test(l) || l.startsWith('|') || l.startsWith('```')) continue;
+    if (l.replace(/[*_`]/g, '').length < 8) continue;
+    out.push(l);
   }
   return out;
 }
 
-export type PromoteResult = { ok: true; id: string } | { ok: false; error: string };
+/**
+ * One Aside line as memory values, each at most `max` characters (R91a). A long
+ * line is cut at sentence ends; when it starts with a bold label
+ * (`**Tables**: …`) every later piece carries the label again, so each piece
+ * still says what it is about.
+ */
+export function splitAsideLine(line: string, max: number): string[] {
+  const text = line.replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text ? [text] : [];
+  const label = /^(\*\*[^*]{1,60}\*\*:?)\s+/.exec(text);
+  const head = label ? `${label[1]} ` : '';
+  const rest = label ? text.slice(label[0].length) : text;
+  const sentences = rest.split(/(?<=[.!?。])\s+/);
+  const out: string[] = [];
+  let cur = '';
+  const room = max - head.length;
+  const flush = () => {
+    if (cur) out.push(`${head}${cur}`.trim());
+    cur = '';
+  };
+  for (const s of sentences) {
+    if (s.length > room) {
+      flush();
+      for (let i = 0; i < s.length; i += room) out.push(`${head}${s.slice(i, i + room)}`.trim());
+      continue;
+    }
+    if (cur && cur.length + 1 + s.length > room) flush();
+    cur = cur ? `${cur} ${s}` : s;
+  }
+  flush();
+  return out;
+}
+
+/** Compare memory values ignoring Markdown marks, case and spacing. */
+export function normalizeMemoryText(value: string): string {
+  return value.replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function shortHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/** `toTidy`: the new memories left for the tidy pass because they share words
+ *  with memory naby already had; the rest are stamped reviewed (R91b). */
+/** R91b: lexical overlap at which a subject-page line goes to the tidy pass. */
+export const ASIDE_TIDY_MIN_SCORE = 1.5;
+
+/**
+ * R91e: facts still filed on a merged Aside page (imported before pages were
+ * merged) move to its counterpart. Idempotent; returns how many moved.
+ */
+export function mergeAsidePages(store: Store): number {
+  let moved = 0;
+  const pages = store.listMemoryPages({}).filter((p) => isMergedAsidePage(p) && p.archivedAt === undefined);
+  if (pages.length === 0) return 0;
+  const byPage = new Map<string, string[]>();
+  for (const m of store.listMemoryMemberships()) {
+    if (!m.pageId) continue;
+    const list = byPage.get(m.pageId) ?? [];
+    list.push(m.memoryId);
+    byPage.set(m.pageId, list);
+  }
+  for (const p of pages) {
+    const ids = byPage.get(p.id);
+    if (!ids?.length) continue;
+    const target = mergedAsideTarget(store, p);
+    const live = ids.filter((id) => {
+      const item = store.getMemoryById(id);
+      return item && item.scope === target.scope && item.scopeKey === target.scopeKey;
+    });
+    if (live.length) store.setMemoryPageOf(live, target.id);
+    moved += live.length;
+  }
+  return moved;
+}
+
+export type AsideFactsResult = { added: number; skipped: number; toTidy: number };
+
+/**
+ * R91a (2026-12-04, replaces "pick a line"): importing Aside's memory means
+ * naby USES it. Every line of an imported USER.md / MEMORY.md / subject page
+ * becomes a confirmed memory on the matching naby page — USER.md → `나`,
+ * MEMORY.md → `나비 작업 방식`, a subject page → that page.
+ *
+ * Tier `artifact` (inferred): the user approved the import, but the sentences
+ * are Aside's, not the user's own words — so when the tidy pass finds one
+ * EQUIVALENT to something the user stated, the user's row stays. A
+ * contradiction goes to the newer row whatever the tiers (memory-auto-apply
+ * R18), and an imported row counts from the import; the retired row is kept
+ * and can be undone from "recently learned".
+ *
+ * IDEMPOTENT. A line whose text already exists in the scope — current,
+ * replaced or archived — is skipped, so a re-import, or a line the tidy pass
+ * already merged away, does not come back.
+ *
+ * R91b — WHAT THE TIDY PASS SEES. Overlaps and contradictions with existing
+ * memory are settled by the tidy pass (memory-auto-apply §4), one model call
+ * per 30 unreviewed rows. A real Aside folder of 51 pages makes about 1,200
+ * memories; sending all of them would be 40 calls for lines nothing competes
+ * with. Aside keeps its own pages consolidated, so the tidy gets:
+ *   - every line landing on `나` / `나비 작업 방식` — where naby's own learned
+ *     preferences live, so where the real overlaps are (about 100 lines);
+ *   - a subject-page line only when it overlaps strongly with memory naby had
+ *     before this import (`matchCandidates` ≥ `ASIDE_TIDY_MIN_SCORE`).
+ *     Measured on the real folder: the default 0.2 floor matched 884 of 924
+ *     lines, and pairs scoring 1.0–1.5 were already unrelated.
+ * The rest are stamped reviewed. A memory learned in conversation later is
+ * still reviewed against the whole scope, imported lines included.
+ * The caller labels the store `import-aside`.
+ */
+export function applyAsideFacts(
+  store: Store,
+  opts: { maxValue: number; isSecret: (text: string) => boolean; pageIds?: ReadonlySet<string> },
+): AsideFactsResult {
+  const r: AsideFactsResult = { added: 0, skipped: 0, toTidy: 0 };
+  const reviewed: string[] = [];
+  const prior = new Map<string, MemoryItem[]>();
+  const priorOf = (scope: MemoryScope, scopeKey: string): MemoryItem[] => {
+    const k = `${scope}\u0000${scopeKey}`;
+    let rows = prior.get(k);
+    if (!rows) {
+      rows = store
+        .getScopedMemory(scope, scopeKey, { status: 'confirmed', superseded: false, limit: 100_000 })
+        .filter((m) => !m.provenance.basis?.startsWith('Aside ') && !m.key.startsWith('style/'));
+      prior.set(k, rows);
+    }
+    return rows;
+  };
+  const pages = store
+    .listMemoryPages({})
+    .filter((p) => p.origin === 'aside' && p.archivedAt === undefined && p.importedBody && (!opts.pageIds || opts.pageIds.has(p.id)));
+  const known = new Map<string, Set<string>>();
+  const seen = (scope: MemoryScope, scopeKey: string): Set<string> => {
+    const k = `${scope}\u0000${scopeKey}`;
+    let set = known.get(k);
+    if (!set) {
+      set = new Set<string>();
+      for (const archived of [false, true]) {
+        for (const m of store.getScopedMemory(scope, scopeKey, { archived, limit: 100_000 })) set.add(normalizeMemoryText(m.value));
+      }
+      known.set(k, set);
+    }
+    return set;
+  };
+  for (const page of pages) {
+    if (page.category === 'routines') continue;
+    // R91e: lines of a page with a naby counterpart go to the counterpart.
+    const target = isMergedAsidePage(page) ? mergedAsideTarget(store, page) : page;
+    const set = seen(target.scope, target.scopeKey);
+    const before = priorOf(target.scope, target.scopeKey);
+    const type = target.category === 'agent' ? 'procedural' : 'semantic';
+    for (const line of importedLines(page.importedBody!)) {
+      for (const value of splitAsideLine(line, opts.maxValue)) {
+        const norm = normalizeMemoryText(value);
+        if (!norm || set.has(norm) || opts.isSecret(value)) {
+          r.skipped += 1;
+          continue;
+        }
+        const key = `${target.slug}/aside-${slugify(value.replace(/[*_`]/g, '')).slice(0, 32)}-${shortHash(norm)}`;
+        const item = store.putMemory({
+          scope: target.scope,
+          scopeKey: target.scopeKey,
+          type,
+          key,
+          value,
+          provenance: { source: 'artifact', basis: `Aside ${page.importRef ?? page.title}`, basisKind: 'inferred' },
+          confidence: 0.8,
+          requestedStatus: 'confirmed',
+        });
+        store.setMemoryPageOf([item.id], target.id);
+        set.add(norm);
+        r.added += 1;
+        const briefPage = target.category === 'me' || target.category === 'agent';
+        if (briefPage || matchCandidates({ scope: target.scope, key: '', value: value.replace(/[*_`]/g, '') }, before, { limit: 1, minScore: ASIDE_TIDY_MIN_SCORE }).length > 0) r.toTidy += 1;
+        else reviewed.push(item.id);
+      }
+    }
+  }
+  if (reviewed.length) store.markMemoryReviewed(reviewed);
+  return r;
+}

@@ -43,6 +43,7 @@ import {
   memoryPageView,
   memoryTree,
   migrateMemoryToPages,
+  renameLegacyMePage,
   moveFactsToPage,
   readBrief,
 } from '../runtime/memory-pages.js';
@@ -60,7 +61,7 @@ import {
   pruneJournal,
   readTaxonomy,
 } from '../runtime/memory-filing.js';
-import { applyAsideImport, importedLines, mapAsidePath, parseAsidePage, planAsideImport, splitAsideEpisodic } from '../runtime/aside-memory.js';
+import { applyAsideFacts, applyAsideImport, mergeAsidePages, importedLines, mapAsidePath, parseAsidePage, planAsideImport, splitAsideEpisodic, splitAsideLine } from '../runtime/aside-memory.js';
 import { contentHash, embeddingWork, embeddingRetryDelayMs, scoreEmbeddings, selfCheckProblem, topScores } from '../runtime/memory-embeddings.js';
 import { fuseRelevance } from '../runtime/memory-inject.js';
 import { applyMarkdownImport, exportMemoryMarkdown, parsePageFile, planMarkdownImport } from '../runtime/memory-markdown.js';
@@ -502,7 +503,12 @@ onBothDrivers((store, label) => {
       mapAsidePath('episodic/2026-12-04.md').kind === 'journal' && mapAsidePath('routines/x/MEMORY.md').kind === 'routine' &&
       mapAsidePath('TAXONOMY.md').kind === 'skip' && mapAsidePath('.history.jsonl').kind === 'skip',
   );
-  check('(n) R91 the promotable lines are the Current section, bold stripped', JSON.stringify(importedLines(page)) === JSON.stringify(['Tables span the full width', 'Cells: no running sentences']));
+  const lines = importedLines(page);
+  check('(n) R91a the lines are the Current section, Markdown kept for rendering', lines.length === 2 && lines[0] === 'Tables span the full width' && lines[1]!.replace(/\*\*/g, '') === 'Cells: no running sentences');
+  const long = `**Tables**: ${'Every table spans the page. '.repeat(20)}`;
+  const parts = splitAsideLine(long, 400);
+  check('(n) R91a a long line splits at sentence ends, each piece ≤ 400 and carrying its bold label', parts.length > 1 && parts.every((x) => x.length <= 400 && x.startsWith('**Tables**:')));
+  check('(n) R91a a short line stays whole', splitAsideLine('Prefers tables', 400).join('|') === 'Prefers tables');
 }
 onBothDrivers((store, label) => {
   store.touchProject('/w/naby');
@@ -524,11 +530,49 @@ onBothDrivers((store, label) => {
   const r = store.runAsMemoryActor({ actor: 'import-aside' }, () => applyAsideImport(store, plan, new Map(files.map((f) => [f.path, f])), enabled));
   const asidePages = store.listMemoryPages().filter((p) => p.origin === 'aside');
   check(
-    `(n/${label}) R89 apply: pages with the text as body, origin aside; NO fact rows; routines left out`,
+    `(n/${label}) R89 apply: pages with the text as body, origin aside; the page step itself writes no fact rows; routines left out`,
     r.created === 4 && asidePages.length === 4 && asidePages.every((p) => !!p.importedBody) &&
       store.listTieredMemory().length + store.getScopedMemory('user', 'local', { status: 'proposed' }).length === factsBefore &&
       !asidePages.some((p) => p.importRef === 'routines/r1/MEMORY.md'),
   );
+  const facts = store.runAsMemoryActor({ actor: 'import-aside' }, () => applyAsideFacts(store, { maxValue: 400, isSecret: () => false }));
+  const loc = store.getScopedMemory('user', 'local', { search: 'Incheon' })[0];
+  const meId = ensureFixedPage(store, 'me').id;
+  check(
+    `(n/${label}) R91a the lines become confirmed artifact-tier memory: USER.md → 나, a project page → its project scope`,
+    facts.added === 3 && loc?.status === 'confirmed' && loc.provenance.source === 'artifact' && loc.value === '**Location**: Incheon' &&
+      store.listMemoryMemberships([loc.id])[0]?.pageId === meId && store.getScopedMemory('project', '/w/naby', { search: '/w/naby' }).length === 1,
+    JSON.stringify(facts),
+  );
+  check(
+    `(n/${label}) R91b the 나 line is left for the tidy pass; subject lines with nothing to compete with are stamped reviewed`,
+    facts.toTidy === 1 && store.listUnreviewedMemory(100).some((m) => m.id === loc?.id) &&
+      !store.listUnreviewedMemory(100).some((m) => m.value === 'full width'),
+    JSON.stringify(facts),
+  );
+  const tree = memoryTree(store);
+  const treeIds = new Set(tree.categories.flatMap((c) => c.pages.map((p) => p.id)));
+  const userMd = store.listMemoryPages().find((p) => p.importRef === 'USER.md')!;
+  const nabyProj = store.listMemoryPages().find((p) => p.importRef === 'projects/naby.md')!;
+  const projOwn = store.listMemoryPages({ scope: 'project', scopeKey: '/w/naby', category: 'projects' }).find((p) => p.slug === 'project')!;
+  const projFact = store.getScopedMemory('project', '/w/naby', { search: '/w/naby' })[0];
+  check(
+    `(n/${label}) R91e USER.md and a matched project page are merged: not tree nodes; their lines sit on 나 / the project's page; the counterpart lists the source`,
+    !treeIds.has(userMd.id) && !treeIds.has(nabyProj.id) && treeIds.has(meId) &&
+      store.listMemoryMemberships([projFact!.id])[0]?.pageId === projOwn.id &&
+      (memoryPageView(store, meId)?.sources ?? []).some((x) => x.importRef === 'USER.md') &&
+      (memoryPageView(store, projOwn.id)?.sources ?? []).some((x) => x.importRef === 'projects/naby.md'),
+  );
+  // A fact left on a merged page (imported before R91e) moves to the counterpart.
+  store.setMemoryPageOf([loc!.id], userMd.id);
+  const me = ensureFixedPage(store, 'me');
+  store.putMemoryPage({ id: me.id, slug: me.slug, category: me.category, title: '나', aliases: me.aliases, scope: me.scope, scopeKey: me.scopeKey, userNote: 'keep this note', origin: me.origin });
+  const renamed = renameLegacyMePage(store);
+  const meAfter = store.getMemoryPage(me.id)!;
+  check(`(n/${label}) the old '나' title becomes '사용자', the note kept; a chosen title is left alone`, renamed && meAfter.title === '사용자' && meAfter.userNote === 'keep this note' && !renameLegacyMePage(store));
+  check(`(n/${label}) R91e mergeAsidePages moves facts off merged pages`, mergeAsidePages(store) === 1 && store.listMemoryMemberships([loc!.id])[0]?.pageId === meId);
+  const factsAgain = applyAsideFacts(store, { maxValue: 400, isSecret: () => false });
+  check(`(n/${label}) R91a idempotent: a second pass adds nothing`, factsAgain.added === 0, JSON.stringify(factsAgain));
   check(`(n/${label}) journal entries come in with origin aside`, store.listMemoryJournal().some((e) => e.origin === 'aside' && e.title === 'Did a thing'));
   check(`(n/${label}) the fixed 나 page is still found by slug next to the Aside USER.md page`, ensureFixedPage(store, 'me').slug === 'me');
   // R93 re-import: one changed, one gone, journal not duplicated.
