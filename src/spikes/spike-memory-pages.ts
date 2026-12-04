@@ -63,6 +63,7 @@ import {
 import { applyAsideImport, importedLines, mapAsidePath, parseAsidePage, planAsideImport, splitAsideEpisodic } from '../runtime/aside-memory.js';
 import { contentHash, embeddingWork, embeddingRetryDelayMs, scoreEmbeddings, selfCheckProblem, topScores } from '../runtime/memory-embeddings.js';
 import { fuseRelevance } from '../runtime/memory-inject.js';
+import { applyMarkdownImport, exportMemoryMarkdown, parsePageFile, planMarkdownImport } from '../runtime/memory-markdown.js';
 import { buildMemoryReadTools, MEMORY_READ_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME, MEMORY_JOURNAL_TOOL_NAME } from '../runtime/memory-tools.js';
 import { MemoryStore } from '../runtime/store/memory-store.js';
 import { SCHEMA_VERSION, SqliteStore } from '../runtime/store/sqlite-store.js';
@@ -587,6 +588,66 @@ onBothDrivers((store, label) => {
     !without.items.some((i) => i.id === target.id) && withSem.items.some((i) => i.id === target.id),
     `without=${without.items.some((i) => i.id === target.id)} with=${withSem.items.some((i) => i.id === target.id)} n=${withSem.items.length}`,
   );
+});
+
+
+// ---------------------------------------------------------------------------
+// (p) §12 Markdown export and import
+// ---------------------------------------------------------------------------
+onBothDrivers((store, label) => {
+  const pinned = write(store, { provenance: STATED, value: 'Always answer in Korean' });
+  store.setMemoryTierState(pinned.id, { tier: 'anchored', anchorOrigin: 'user' });
+  const a = write(store, { provenance: STATED, value: 'Likes tables' });
+  const b = write(store, { provenance: STATED, value: 'Multi-line\nmemory value' });
+  const rule = write(store, { type: 'procedural', provenance: STATED, value: 'Run tests first' });
+  store.touchProject('/w/p');
+  const proj = write(store, { scope: 'project', scopeKey: '/w/p', value: 'Uses Actions' });
+  migrateMemoryToPages(store, { projectTitle: () => 'Proj' });
+  const concept = store.putMemoryPage({ category: 'concepts', slug: 'reports', title: 'Reports', scope: 'user', scopeKey: 'local', userNote: 'old note' });
+  store.appendMemoryJournal({ day: '2026-12-04', at: Date.now(), scope: 'user', scopeKey: 'local', title: 'Did it', body: 'ok', pageIds: [], memoryIds: [] });
+  const files = exportMemoryMarkdown(store, { language: 'ko', projectTitle: () => 'Proj' });
+  const paths = files.map((f) => f.path);
+  check(
+    `(p/${label}) R80 export: README, ME, AGENT, TAXONOMY, concept page, project page, journal`,
+    ['README.md', 'ME.md', 'AGENT.md', 'TAXONOMY.md', 'concepts/reports.md', 'projects/proj/_project.md', 'journal/2026-12-04.md'].every((x) => paths.includes(x)),
+    paths.join(', '),
+  );
+  const me = files.find((f) => f.path === 'ME.md')!;
+  const parsed = parsePageFile(me.text);
+  check(`(p/${label}) a page file reads back: id, facts with markers, multi-line kept`, parsed.fields.id !== undefined && parsed.facts.some((f) => f.id === pinned.id) && parsed.facts.some((f) => f.id === b.id && f.value === 'Multi-line\nmemory value'));
+  check(`(p/${label}) an unchanged export plans nothing`, planMarkdownImport(store, files).changes.length === 0, JSON.stringify(planMarkdownImport(store, files).changes.slice(0, 3)));
+  // Edit the files the way a person would.
+  const edited = files.map((f) => {
+    if (f.path === 'ME.md') {
+      return { ...f, text: f.text.replace('Likes tables', 'Likes tables and lists').replace(/- Multi-line[\s\S]*?-->\n?/, '') + '- A brand new memory\n' };
+    }
+    if (f.path === 'concepts/reports.md') return { ...f, text: f.text.replace('old note', 'new note') };
+    if (f.path === 'AGENT.md') return { ...f, text: f.text.replace(/- Run tests first <!--[^>]*-->\n?/, '') };
+    if (f.path === 'projects/proj/_project.md') return { ...f, text: f.text };
+    return f;
+  });
+  // Move "Run tests first" into the concept page file.
+  const conceptIdx = edited.findIndex((f) => f.path === 'concepts/reports.md');
+  edited[conceptIdx] = { ...edited[conceptIdx]!, text: edited[conceptIdx]!.text + `- Run tests first <!-- fact:${rule.id} tier:long -->\n` };
+  // A project fact pushed into a user page is refused (R2).
+  edited[conceptIdx] = { ...edited[conceptIdx]!, text: edited[conceptIdx]!.text + `- Uses Actions <!-- fact:${proj.id} tier:short -->\n` };
+  const plan = planMarkdownImport(store, edited);
+  const kinds = plan.changes.map((c) => c.kind).sort().join(',');
+  check(`(p/${label}) R81 plan: edit, add, remove, note, move; the cross-scope move is skipped`, kinds === 'add,edit,move,note,remove' && plan.skipped.some((s) => s.reason === 'scope'), `${kinds} / ${JSON.stringify(plan.skipped)}`);
+  const r = store.runAsMemoryActor({ actor: 'import' }, () => applyMarkdownImport(store, plan, new Set(plan.changes.map((c) => c.id))));
+  check(
+    `(p/${label}) applied: the edit is the user's, the deleted line is archived (not deleted), the move and note landed`,
+    r.applied === 5 && store.getMemoryById(a.id)?.value === 'Likes tables and lists' && store.getMemoryById(a.id)?.provenance.source === 'user' &&
+      store.getMemoryById(b.id)?.archivedAt !== undefined && store.listMemoryMemberships([rule.id])[0]?.pageId === concept.id &&
+      store.getMemoryPage(concept.id)?.userNote === 'new note',
+    JSON.stringify(r),
+  );
+  check(`(p/${label}) the import is in the history as 'import'`, store.listMemoryRevisions({ targetIds: [a.id] })[0]?.actor === 'import');
+  // A pinned memory is not archived from a file.
+  const meNow = exportMemoryMarkdown(store, { language: 'ko' }).map((f) => (f.path === 'ME.md' ? { ...f, text: f.text.replace(/- Always answer in Korean <!--[^>]*-->\n?/, '') } : f));
+  const plan2 = planMarkdownImport(store, meNow);
+  const r2 = applyMarkdownImport(store, plan2, new Set(plan2.changes.map((c) => c.id)));
+  check(`(p/${label}) a pinned memory deleted in the file is refused, not archived`, r2.failed.length === 1 && store.getMemoryById(pinned.id)?.archivedAt === undefined);
 });
 
 rmSync(TMP_DIR, { recursive: true, force: true });

@@ -2043,6 +2043,19 @@ export {
   type ParsedJournalEntry,
 } from './runtime/memory-filing.js';
 export {
+  exportMemoryMarkdown,
+  renderPageFile,
+  parsePageFile,
+  parseFrontmatter as parseMemoryFrontmatter,
+  planMarkdownImport,
+  applyMarkdownImport,
+  type MarkdownFile,
+  type MarkdownChange,
+  type MarkdownSkip,
+  type MarkdownPlan,
+  type MarkdownApplyResult,
+} from './runtime/memory-markdown.js';
+export {
   EMBEDDING_MODELS,
   DEFAULT_EMBEDDING_MODEL,
   embeddingModel,
