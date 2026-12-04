@@ -242,6 +242,14 @@ function evaluate(outcome: ChildOutcome): Check[] {
       ? `scheduledTasks=${String(svc.scheduledTasks)} telegramChat=${String(svc.telegramChat)}`
       : 'no `services` observation — the embedded server reported no background wiring',
   });
+  // The boot catch-up (memory pages migration, Aside back-fill, semantic search
+  // resume, lost jobs) ran only from server.mjs until 2026-12-04 — so never in
+  // the desktop app. Same reasoning as (i): only the real main process can say.
+  checks.push({
+    name: '(i2) embedded boot runs the boot reconcile (memory pages migration, Aside back-fill, …)',
+    pass: svc?.bootReconcile === 'started',
+    evidence: svc ? `bootReconcile=${String(svc.bootReconcile)}` : 'no `services` observation',
+  });
 
   // -- (c) hardening -------------------------------------------------------
   const hardenCases: Array<{ key: string; expect: number; label: string }> = [

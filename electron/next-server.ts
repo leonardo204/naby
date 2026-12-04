@@ -114,6 +114,9 @@ export type BackgroundServices = {
   scheduledTasks: BackgroundServiceStatus;
   /** Telegram two-way chat: the always-on getUpdates loop (no-op when off). */
   telegramChat: BackgroundServiceStatus;
+  /** The boot catch-up (`dist/bootReconcile.mjs`): memory pages migration,
+   *  Aside back-fill, semantic search resume, org pages, lost jobs. */
+  bootReconcile: BackgroundServiceStatus;
   /**
    * The listener's control surface, off the SAME module instance the loop runs
    * in. Handed out rather than re-imported by whoever needs it: there must be
@@ -225,7 +228,7 @@ async function startBackgroundServices(opts: {
   log: (msg: string) => void;
 }): Promise<BackgroundServices> {
   const { shellDir, broadcast, log } = opts;
-  const services: BackgroundServices = { scheduledTasks: 'failed', telegramChat: 'failed' };
+  const services: BackgroundServices = { scheduledTasks: 'failed', telegramChat: 'failed', bootReconcile: 'failed' };
 
   // -- scheduled tasks -------------------------------------------------------
   try {
@@ -283,6 +286,26 @@ async function startBackgroundServices(opts: {
     services.telegramChat = 'started';
   } catch (err) {
     log(`[services] telegram chat failed to start: ${String(err)} — continuing`);
+  }
+
+  // -- boot reconcile (memory pages, Aside back-fill, semantic search, …) -----
+  // `server.mjs` has always run this at start; this embedded server never did,
+  // so in the desktop app the memory-pages migration, the Aside back-fill,
+  // resuming semantic search, the org memory pages and settling jobs a crash
+  // left "running" silently never happened (found 2026-12-04: a real DB with
+  // no page memberships at all). Same bundle family as the two above, so it
+  // shares their store. Never throws by contract; a failure here costs those
+  // catch-up steps, not the app.
+  try {
+    const url = pathToFileURL(join(shellDir, 'dist', 'bootReconcile.mjs')).href;
+    const mod = (await import(url)) as { runBootReconcile?: () => void };
+    if (typeof mod.runBootReconcile !== 'function') {
+      throw new Error(`${url} exports no \`runBootReconcile\``);
+    }
+    mod.runBootReconcile();
+    services.bootReconcile = 'started';
+  } catch (err) {
+    log(`[services] boot reconcile failed: ${String(err)} — continuing`);
   }
 
   return services;
