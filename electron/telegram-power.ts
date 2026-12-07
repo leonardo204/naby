@@ -28,9 +28,12 @@
 import { powerMonitor, powerSaveBlocker } from 'electron';
 import {
   blockerAction,
+  blockerWanted,
   POWER_SAVE_BLOCKER_TYPE,
   shouldWake,
   TELEGRAM_WAKE_EVENTS,
+  withReason,
+  type PowerReason,
 } from './power-policy.js';
 
 /** The slice of `shell/dist/telegramChat.mjs` this file drives. Every member is
@@ -52,32 +55,25 @@ export type TelegramPowerHandle = {
 };
 
 /**
- * Wire the listener's lifetime to a power-save blocker, and the machine's wake
- * events to the listener.
- *
- * Never throws. `powerMonitor` and `powerSaveBlocker` are both available on
- * macOS, Windows and Linux, but every call is still guarded: this is a
- * background convenience, and refusing to boot over it would turn "your bot is
- * quiet" into "your app will not open".
+ * THE ONE BLOCKER IN THE PROCESS (remote-access R16). Telegram and remote
+ * access each `want()` it under their own reason; the assertion is held while
+ * any reason stands. See `PowerReason` in power-policy.ts.
  */
-export function installTelegramPower(
-  control: TelegramChatControl | undefined,
-  log: (msg: string) => void = () => {},
-): TelegramPowerHandle {
+export type PowerBlocker = {
+  want(reason: PowerReason, on: boolean): void;
+  held(): boolean;
+  reasons(): PowerReason[];
+  /** Drop every reason and release. Idempotent; later wants are ignored. */
+  dispose(): void;
+};
+
+export function createPowerBlocker(log: (msg: string) => void = () => {}): PowerBlocker {
   let blockerId: number | undefined;
+  let reasons = new Set<PowerReason>();
   let disposed = false;
-  let lastWakeAt: number | undefined;
-  const detach: Array<() => void> = [];
 
-  // -- 1. the blocker, driven by the listener's own state ---------------------
-  //
-  // NEVER UNCONDITIONAL. It costs the user's machine its idle sleep, and that is
-  // only proportionate while a phone-controlled agent is actually listening. So
-  // it follows `loopRunning`: acquired when the loop starts, released when it
-  // stops — including when Telegram is switched off in Settings or the config
-  // goes half-written, both of which end the loop and so land here.
-
-  const applyBlocker = (wanted: boolean): void => {
+  const sync = (): void => {
+    const wanted = blockerWanted(reasons);
     if (disposed && wanted) return; // teardown never re-acquires
     try {
       const held = blockerId !== undefined && powerSaveBlocker.isStarted(blockerId);
@@ -89,7 +85,7 @@ export function installTelegramPower(
         case 'start': {
           blockerId = powerSaveBlocker.start(POWER_SAVE_BLOCKER_TYPE);
           log(
-            `[telegram-power] ${POWER_SAVE_BLOCKER_TYPE} held (id ${blockerId}) — the listener is running`,
+            `[power] ${POWER_SAVE_BLOCKER_TYPE} held (id ${blockerId}) — for ${[...reasons].join(', ')}`,
           );
           break;
         }
@@ -97,15 +93,118 @@ export function installTelegramPower(
           const id = blockerId;
           blockerId = undefined;
           if (id !== undefined) powerSaveBlocker.stop(id);
-          log(`[telegram-power] ${POWER_SAVE_BLOCKER_TYPE} released (id ${id}) — no listener`);
+          log(`[power] ${POWER_SAVE_BLOCKER_TYPE} released (id ${id}) — no reason left`);
           break;
         }
         case 'none':
           break;
       }
     } catch (err) {
-      log(`[telegram-power] blocker ${wanted ? 'acquire' : 'release'} failed: ${String(err)}`);
+      log(`[power] blocker ${wanted ? 'acquire' : 'release'} failed: ${String(err)}`);
     }
+  };
+
+  return {
+    want(reason, on) {
+      if (disposed && on) return;
+      const next = withReason(reasons, reason, on);
+      if (next.size === reasons.size && [...next].every((r) => reasons.has(r))) {
+        sync(); // unchanged reasons, but re-check a blocker stopped underneath us
+        return;
+      }
+      reasons = next;
+      log(`[power] ${reason} ${on ? 'needs' : 'no longer needs'} the machine awake`);
+      sync();
+    },
+    held: () => blockerId !== undefined,
+    reasons: () => [...reasons],
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      reasons = new Set();
+      sync();
+    },
+  };
+}
+
+/**
+ * Run `onWake` once per wake (R17 for remote access; the Telegram kick below
+ * has its own copy of the same loop). Same events, same coalescing.
+ */
+export function onMachineWake(
+  name: string,
+  onWake: (event: string) => void,
+  log: (msg: string) => void = () => {},
+): () => void {
+  let lastWakeAt: number | undefined;
+  const detach: Array<() => void> = [];
+  const monitor = powerMonitor as unknown as {
+    on(event: string, listener: () => void): void;
+    removeListener(event: string, listener: () => void): void;
+  };
+  for (const event of TELEGRAM_WAKE_EVENTS) {
+    const handler = (): void => {
+      const now = Date.now();
+      if (!shouldWake(lastWakeAt, now)) return;
+      lastWakeAt = now;
+      try {
+        onWake(event);
+      } catch (err) {
+        log(`[${name}] wake on ${event} failed: ${String(err)}`);
+      }
+    };
+    try {
+      monitor.on(event, handler);
+      detach.push(() => monitor.removeListener(event, handler));
+    } catch {
+      // not available on this platform
+    }
+  }
+  return () => {
+    for (const off of detach.splice(0)) {
+      try {
+        off();
+      } catch {
+        /* already gone */
+      }
+    }
+  };
+}
+
+/**
+ * Wire the listener's lifetime to a power-save blocker, and the machine's wake
+ * events to the listener.
+ *
+ * Never throws. `powerMonitor` and `powerSaveBlocker` are both available on
+ * macOS, Windows and Linux, but every call is still guarded: this is a
+ * background convenience, and refusing to boot over it would turn "your bot is
+ * quiet" into "your app will not open".
+ *
+ * `blocker` is the process's shared one (remote access holds it too); when
+ * omitted — the power spike — this creates and owns its own.
+ */
+export function installTelegramPower(
+  control: TelegramChatControl | undefined,
+  log: (msg: string) => void = () => {},
+  blocker?: PowerBlocker,
+): TelegramPowerHandle {
+  const ownBlocker = blocker === undefined;
+  const shared = blocker ?? createPowerBlocker(log);
+  let disposed = false;
+  let lastWakeAt: number | undefined;
+  const detach: Array<() => void> = [];
+
+  // -- 1. the blocker, driven by the listener's own state ---------------------
+  //
+  // NEVER UNCONDITIONAL. It costs the user's machine its idle sleep, and that is
+  // only proportionate while a phone-controlled agent is actually listening. So
+  // it follows `loopRunning`: wanted when the loop starts, dropped when it
+  // stops — including when Telegram is switched off in Settings or the config
+  // goes half-written, both of which end the loop and so land here.
+
+  const applyBlocker = (wanted: boolean): void => {
+    if (disposed && wanted) return; // teardown never re-acquires
+    shared.want('telegram', wanted);
   };
 
   if (typeof control?.observeTelegramChat === 'function') {
@@ -180,9 +279,10 @@ export function installTelegramPower(
       // Last, and unconditionally: a held blocker outliving the app's teardown
       // would keep the machine awake with nothing left to listen.
       applyBlocker(false);
+      if (ownBlocker) shared.dispose();
     },
     blockerHeld(): boolean {
-      return blockerId !== undefined;
+      return shared.held();
     },
   };
 }

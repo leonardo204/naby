@@ -18,11 +18,18 @@
 
 import { app } from 'electron';
 import { request as httpRequest } from 'node:http';
-import { existsSync, statSync, writeSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { connect, getDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { boot, createMainWindow } from './boot.js';
-import { TOKEN_HEADER } from './hardening.js';
+import {
+  DEVICE_COOKIE,
+  DEVICE_PAIR_PATH,
+  DEVICE_PAIR_QUERY_PARAM,
+  TAILSCALE_LOGIN_HEADER,
+  TOKEN_COOKIE,
+  TOKEN_HEADER,
+} from './hardening.js';
 import type { Store } from '../dist/naby-runtime.mjs';
 
 const MARK = '##SPIKE04##';
@@ -83,13 +90,19 @@ app.on('window-all-closed', () => {
 // wire protocol directly. `setHeader`-level control is exactly what an attacker
 // on another local process has, which is the threat model being tested.
 
-type ProbeResult = { status: number | null; error?: string };
+type ProbeResult = {
+  status: number | null;
+  error?: string;
+  location?: string;
+  setCookie?: string[];
+};
 
 function probe(
   port: number,
   headers: Record<string, string>,
   path = '/',
   method = 'GET',
+  body?: string,
 ): Promise<ProbeResult> {
   return new Promise((resolve) => {
     const req = httpRequest(
@@ -98,14 +111,59 @@ function probe(
         // Drain, or the socket lingers and the process will not exit cleanly —
         // which assertion (f) would then catch as a hang.
         res.resume();
-        res.on('end', () => resolve({ status: res.statusCode ?? null }));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? null,
+            location: res.headers.location,
+            setCookie: res.headers['set-cookie'],
+          }),
+        );
       },
     );
     req.on('error', (err) => resolve({ status: null, error: err.message }));
     req.setTimeout(10_000, () => {
       req.destroy(new Error('probe timeout'));
     });
-    req.end();
+    req.end(body);
+  });
+}
+
+/** Open a WebSocket handshake and report whether it upgraded and later closed. */
+function openWs(
+  port: number,
+  headers: Record<string, string>,
+): Promise<{ opened: boolean; closed: () => boolean }> {
+  return new Promise((resolve) => {
+    let closed = false;
+    const r = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: '/ws/global-state',
+      setHost: false,
+      headers: {
+        ...headers,
+        connection: 'Upgrade',
+        upgrade: 'websocket',
+        'sec-websocket-version': '13',
+        'sec-websocket-key': Buffer.from('naby-spike-r-key').toString('base64'),
+      },
+    });
+    r.on('upgrade', (_res, socket) => {
+      socket.on('close', () => {
+        closed = true;
+      });
+      resolve({ opened: true, closed: () => closed });
+    });
+    r.on('response', (res) => {
+      res.resume();
+      resolve({ opened: false, closed: () => closed });
+    });
+    r.on('error', () => resolve({ opened: false, closed: () => closed }));
+    r.setTimeout(5_000, () => {
+      r.destroy();
+      resolve({ opened: false, closed: () => closed });
+    });
+    r.end();
   });
 }
 
@@ -268,6 +326,212 @@ async function run(): Promise<void> {
       '/manifest.webmanifest',
     )),
   });
+
+  // -- (c) browser pairing (browser-access BA-1) ---------------------------
+  //
+  // The same machine's browser gets in through a one-time code minted in THIS
+  // process (`server.browserPairUrl()`), never through the window token. The
+  // pure rules are covered by spike:browser-pair; these probes prove the wiring:
+  // the 302 that drops the code, the cookie that follows, the single use, and
+  // that revoke both 403s the cookie and severs a browser WebSocket.
+  {
+    const url = new URL(server.browserPairUrl());
+    const path = url.pathname + url.search;
+
+    const first = await probe(server.port, { host: goodHost }, path);
+    const cookieLine = (first.setCookie ?? []).find((c) => c.startsWith(`${TOKEN_COOKIE}=`));
+    const browserCookie = cookieLine?.split(';')[0];
+    emit('harden', {
+      case: 'pair-redirect',
+      expect: 302,
+      ...first,
+      setCookie: undefined,
+      locationHasCode: first.location?.includes('pair=') ?? null,
+      cookieDiffersFromWindow: browserCookie ? !browserCookie.includes(token) : null,
+    });
+    emit('harden', {
+      case: 'pair-reuse',
+      expect: 403,
+      ...(await probe(server.port, { host: goodHost }, path)),
+      setCookie: undefined,
+    });
+    emit('harden', {
+      case: 'pair-cookie',
+      expect: 200,
+      ...(browserCookie
+        ? await probe(server.port, { host: goodHost, cookie: browserCookie })
+        : { status: null, error: 'no browser cookie was set' }),
+      setCookie: undefined,
+    });
+
+    // A browser WebSocket, then revoke: the socket must close and the cookie
+    // must stop working.
+    let wsClosed = false;
+    let wsOpened = false;
+    if (browserCookie) {
+      await new Promise<void>((resolve) => {
+        const r = httpRequest({
+          host: '127.0.0.1',
+          port: server.port,
+          path: '/ws/global-state',
+          setHost: false,
+          headers: {
+            host: goodHost,
+            origin: goodOrigin,
+            cookie: browserCookie,
+            connection: 'Upgrade',
+            upgrade: 'websocket',
+            'sec-websocket-version': '13',
+            'sec-websocket-key': Buffer.from('naby-spike04-key').toString('base64'),
+          },
+        });
+        r.on('upgrade', (_res, socket) => {
+          wsOpened = true;
+          socket.on('close', () => {
+            wsClosed = true;
+          });
+          resolve();
+        });
+        r.on('response', (res) => {
+          res.resume();
+          resolve();
+        });
+        r.on('error', () => resolve());
+        r.setTimeout(5_000, () => {
+          r.destroy();
+          resolve();
+        });
+        r.end();
+      });
+    }
+    const revoked = server.revokeBrowserAccess();
+    await new Promise((r) => setTimeout(r, 300));
+    emit('harden', {
+      case: 'pair-revoke',
+      expect: 403,
+      revoked,
+      wsOpened,
+      wsClosed,
+      ...(browserCookie
+        ? await probe(server.port, { host: goodHost, cookie: browserCookie })
+        : { status: null, error: 'no browser cookie was set' }),
+      setCookie: undefined,
+    });
+
+    // browser-access R17: the same events, in the activity log, with no code or
+    // token value anywhere in the line. Written asynchronously through the
+    // runtime bundle, so give it a moment.
+    await new Promise((r) => setTimeout(r, 500));
+    const rt = (await bootResult.loadRuntime()) as unknown as { activityLogFile(): string | undefined };
+    const file = rt.activityLogFile();
+    const lines = file && existsSync(file)
+      ? readFileSync(file, 'utf8').split('\n').filter((l) => l.includes('"browser_access"'))
+      : [];
+    const ops = lines.map((l) => {
+      try {
+        return (JSON.parse(l) as { op?: string }).op ?? '?';
+      } catch {
+        return '?';
+      }
+    });
+    const code = url.searchParams.get('pair') ?? '';
+    emit('browser-audit', {
+      ops,
+      leaksSecret: lines.some((l) => (code && l.includes(code)) || l.includes(token)),
+    });
+  }
+
+  // -- (c2) remote devices (remote-access RA-2) ---------------------------
+  //
+  // No tailnet here: the remote path is opened by hand with a fake Tailscale
+  // host and owner, and the identity header is typed in — exactly what serve
+  // would add. The pure rules are spike:remote-access; these prove the wiring:
+  // the naming form, the POST that sets the device cookie, R12 (no identity →
+  // no entry, cookie or not), and R15 (revoke 403s and severs the socket).
+  {
+    const tsHost = 'office.spike.ts.net:8443';
+    const tsOrigin = `https://${tsHost}`;
+    const owner = 'owner@spike.test';
+    server.setRemote({ hosts: [tsHost], origins: [tsOrigin], ownerLogin: owner });
+    const id = { host: tsHost, [TAILSCALE_LOGIN_HEADER]: owner };
+    const { code } = server.guard.mintDevicePairCode();
+
+    emit('harden', {
+      case: 'remote-form',
+      expect: 200,
+      ...(await probe(server.port, id, `/?${DEVICE_PAIR_QUERY_PARAM}=${encodeURIComponent(code)}`)),
+      setCookie: undefined,
+    });
+    emit('harden', {
+      case: 'remote-other-login',
+      expect: 403,
+      ...(await probe(server.port, { ...id, [TAILSCALE_LOGIN_HEADER]: 'intruder@spike.test' }, `/?${DEVICE_PAIR_QUERY_PARAM}=${encodeURIComponent(code)}`)),
+      setCookie: undefined,
+    });
+    const body = new URLSearchParams({ code, name: 'spike phone' }).toString();
+    const post = await probe(
+      server.port,
+      { ...id, origin: tsOrigin, 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(Buffer.byteLength(body)) },
+      DEVICE_PAIR_PATH,
+      'POST',
+      body,
+    );
+    const deviceCookie = (post.setCookie ?? []).find((c) => c.startsWith(`${DEVICE_COOKIE}=`))?.split(';')[0];
+    emit('harden', { case: 'remote-pair-post', expect: 303, ...post, setCookie: undefined, hasDeviceCookie: Boolean(deviceCookie) });
+    emit('harden', {
+      case: 'remote-device-ok',
+      expect: 200,
+      ...(deviceCookie ? await probe(server.port, { ...id, cookie: deviceCookie }) : { status: null, error: 'no device cookie' }),
+      setCookie: undefined,
+    });
+    emit('harden', {
+      case: 'remote-device-no-identity',
+      expect: 403,
+      ...(deviceCookie ? await probe(server.port, { host: goodHost, cookie: deviceCookie }) : { status: null, error: 'no device cookie' }),
+      setCookie: undefined,
+    });
+    const ws = deviceCookie
+      ? await openWs(server.port, { ...id, origin: tsOrigin, cookie: deviceCookie })
+      : { opened: false, closed: () => false };
+    const deviceId = server.guard.listDevices()[0]?.id ?? '';
+    const revoked = server.revokeDevice(deviceId);
+    await new Promise((r) => setTimeout(r, 300));
+    emit('harden', {
+      case: 'remote-revoke',
+      expect: 403,
+      revoked,
+      wsOpened: ws.opened,
+      wsClosed: ws.closed(),
+      ...(deviceCookie ? await probe(server.port, { ...id, cookie: deviceCookie }) : { status: null, error: 'no device cookie' }),
+      setCookie: undefined,
+    });
+    server.setRemote(undefined);
+    emit('harden', {
+      case: 'remote-off',
+      expect: 403,
+      ...(await probe(server.port, id)),
+      setCookie: undefined,
+    });
+
+    await new Promise((r) => setTimeout(r, 500));
+    const rt = (await bootResult.loadRuntime()) as unknown as { activityLogFile(): string | undefined };
+    const file = rt.activityLogFile();
+    const lines = file && existsSync(file)
+      ? readFileSync(file, 'utf8').split('\n').filter((l) => l.includes('"remote_access"'))
+      : [];
+    const ops = lines.map((l) => {
+      try {
+        return (JSON.parse(l) as { op?: string }).op ?? '?';
+      } catch {
+        return '?';
+      }
+    });
+    const tokenValue = deviceCookie?.split('=')[1] ?? '';
+    emit('remote-audit', {
+      ops,
+      leaksSecret: lines.some((l) => l.includes(code) || (tokenValue && l.includes(tokenValue)) || l.includes(token)),
+    });
+  }
 
   // -- (h) outbound connect timeout ---------------------------------------
   //

@@ -262,7 +262,12 @@ async function start(): Promise<void> {
   // shipped build has no use for reloading a page it serves itself, a dev run
   // does (reload-guard.ts). Passed explicitly rather than read inside, so the
   // one behavioural difference between a dev run and a release is visible here.
-  installApplicationMenu({ packaged: app.isPackaged });
+  installApplicationMenu({
+    packaged: app.isPackaged,
+    // The menu exists before the server does; until boot() resolves there is
+    // nothing to open, so the item does nothing rather than queueing.
+    onOpenInBrowser: () => void bootResult?.browserAccess.open(),
+  });
   migrateLegacyUserData();
   applyDevDockIcon();
   // Must run BEFORE boot(): boot reads `isChatgptOauthEnabled()` (which reads

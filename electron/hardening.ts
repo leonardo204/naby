@@ -43,7 +43,7 @@
 // data keeps the policy in ONE function that both paths must pass through, so a
 // future handler cannot accidentally acquire its own softer copy of the rules.
 
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 
 // ---------------------------------------------------------------------------
@@ -71,6 +71,106 @@ export const TOKEN_QUERY_PARAM = '__naby_token';
 export const TOKEN_HEADER = 'x-naby-session-token';
 export const TOKEN_COOKIE = '__naby_session';
 
+// ---------------------------------------------------------------------------
+// Browser pairing (browser-access R3–R8)
+// ---------------------------------------------------------------------------
+//
+// The same machine's web browser gets in through a ONE-TIME PAIR CODE, never
+// through the window's session token. A URL lands in browser history and in
+// whatever syncs that history, so the window token must never ride one into
+// an external browser. Instead:
+//
+//   * The MAIN PROCESS mints a code (`mintPairCode`) — 256 bits, 60 s, single
+//     use. There is deliberately no HTTP route that mints one: a second wall
+//     behind the token, so another local process cannot obtain a code even if
+//     it found a way to call the API (R4).
+//   * The first GET carrying `?pair=<code>` consumes it. The guard mints a
+//     BROWSER token — a different value from the window token — sets it as the
+//     same HttpOnly/SameSite=Strict cookie, and redirects to the URL without
+//     the code, so a spent code is not left in the address bar (R5).
+//   * Browser tokens live for this launch only (R7) and can all be revoked at
+//     once (R8). Only their SHA-256 is kept, and codes are looked up by hash
+//     too, so no lookup compares a secret byte-by-byte.
+//
+// A browser token is accepted ONLY from the cookie. The header carrier is the
+// preload bridge's and the query carrier is the window's first navigation;
+// neither is a path a browser token has any business taking.
+
+export const PAIR_QUERY_PARAM = 'pair';
+export const PAIR_CODE_TTL_MS = 60_000;
+
+// ---------------------------------------------------------------------------
+// Remote devices (remote-access R5, R8–R15)
+// ---------------------------------------------------------------------------
+//
+// The office PC is reached from home and on the road through `tailscale serve`,
+// which terminates TLS on `https://<machine>.<tailnet>.ts.net:8443` and proxies
+// to this loopback server. A request on that path must pass THREE things:
+//
+//   1. it names this machine's Tailscale host (Host) and origin (Origin) —
+//      exact values, never a suffix match (R5);
+//   2. it carries `Tailscale-User-Login` equal to the owner's login. serve sets
+//      it and strips a client-sent copy, so a remote caller cannot forge it;
+//   3. it presents a DEVICE token from the `__naby_device` cookie (R9).
+//
+// (2) alone is not enough: any process on this PC can reach 127.0.0.1 and type
+// that header itself. (3) closes that path, and is also why a device token is
+// refused on a request WITHOUT the header (R12): the loopback route is the
+// window's and the same-PC browser's, and stays exactly as it was.
+//
+// Device tokens outlive a launch (R10) — only their SHA-256 is kept, persisted
+// by the caller through `onDevicesChanged` — and expire 30 days after the last
+// accepted request (R13). Pairing starts in the app window only (R8): the main
+// process mints a 5-minute single-use code, the remote device opens
+// `?device-pair=<code>`, names itself on a static form, and the POST spends the
+// code and sets the cookie.
+
+export const DEVICE_COOKIE = '__naby_device';
+export const DEVICE_PAIR_QUERY_PARAM = 'device-pair';
+/** The form on the pairing page posts here. Remote path only. */
+export const DEVICE_PAIR_PATH = '/__naby/device-pair';
+export const DEVICE_PAIR_CODE_TTL_MS = 5 * 60_000;
+/** R13: a device that has not been seen for this long must pair again. */
+export const DEVICE_IDLE_EXPIRY_MS = 30 * 24 * 60 * 60_000;
+/** Browsers cap cookie lifetime around 400 days; the server's 30-day sliding
+ *  window is the real limit, so the cookie itself just needs to outlast it. */
+const DEVICE_COOKIE_MAX_AGE_S = 400 * 24 * 60 * 60;
+/** serve's identity header (lower-cased, as Node delivers it). */
+export const TAILSCALE_LOGIN_HEADER = 'tailscale-user-login';
+/** How stale `lastSeenAt` may get before a request moves it (and persists). */
+const DEVICE_TOUCH_INTERVAL_MS = 60_000;
+const DEVICE_NAME_MAX = 60;
+
+/** What the remote path accepts this launch. Undefined = remote access off. */
+export type RemoteGuardConfig = {
+  /** Exact `Host` values, e.g. `office.tailnet.ts.net:8443`. */
+  hosts: string[];
+  /** Exact `Origin` values, e.g. `https://office.tailnet.ts.net:8443`. */
+  origins: string[];
+  /** The office PC's own Tailscale login (`Self` user's LoginName). */
+  ownerLogin: string;
+};
+
+/** One paired device as persisted: the public record plus its token hash. */
+export type StoredDevice = {
+  id: string;
+  name: string;
+  pairedAt: number;
+  lastSeenAt: number;
+  lastNode?: string;
+  /** sha256(token), hex. Never the token. */
+  tokenHash: string;
+};
+
+/** The public view of a device — no hash. */
+export type DeviceView = Omit<StoredDevice, 'tokenHash'> & { expiresAt: number };
+
+export type DevicePairFailure = 'unknown' | 'expired' | 'bad-name';
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
 /** 256 bits — comfortably above the ≥128-bit floor the design requires. */
 export function mintSessionToken(): string {
   return randomBytes(32).toString('hex');
@@ -80,8 +180,27 @@ export function mintSessionToken(): string {
 // Verdicts
 // ---------------------------------------------------------------------------
 
+/** Who a passing request authenticated as. `public` is the manifest waiver;
+ *  `remote` is a paired device through Tailscale; `pairing` is a remote request
+ *  on its way to becoming one (the form GET or its POST). */
+export type GuardPrincipal = 'window' | 'browser' | 'remote' | 'pairing' | 'public';
+
 export type GuardVerdict =
-  | { ok: true; setCookie?: string }
+  | {
+      ok: true;
+      principal: GuardPrincipal;
+      setCookie?: string;
+      /** Answer with a 302 to this same-origin path instead of serving. Set only
+       *  after a pair code was spent, to drop the code from the address bar. */
+      redirect?: string;
+      /** Remote principal only: which device. */
+      deviceId?: string;
+      /** Pairing only: serve the naming form for this (still unspent) code. */
+      pairForm?: { code: string };
+      /** Pairing only: this is the form's POST; read the body and call
+       *  `completeDevicePair`. */
+      pairSubmit?: true;
+    }
   | { ok: false; status: 403; reason: GuardDenyReason };
 
 export type GuardDenyReason =
@@ -89,7 +208,16 @@ export type GuardDenyReason =
   | 'bad-origin'
   | 'missing-origin'
   | 'missing-token'
-  | 'bad-token';
+  | 'bad-token'
+  /** A `?pair=` code that is unknown, expired or already spent. The three are
+   *  told apart in the local log only; the caller sees one page. */
+  | 'bad-pair'
+  /** A Tailscale request while remote access is off or not set up. */
+  | 'remote-off'
+  /** `Tailscale-User-Login` missing (remote host), duplicated, or not the owner. */
+  | 'remote-bad-login'
+  /** A `?device-pair=` code that is unknown, expired or spent. */
+  | 'bad-device-pair';
 
 export type Guard = {
   /** The exact `Host` value every request must carry. */
@@ -100,13 +228,49 @@ export type Guard = {
   checkRequest(req: IncomingMessage): GuardVerdict;
   /** Policy for a WebSocket upgrade — strictly stronger (Origin is mandatory). */
   checkUpgrade(req: IncomingMessage): GuardVerdict;
+  /** Main process only (R4): a fresh one-time pair code for the browser. */
+  mintPairCode(): string;
+  /** Drop every browser token (R8). Returns how many were live. */
+  revokeBrowserTokens(): number;
+  /** How many browser tokens are live — for the settings row. */
+  browserTokenCount(): number;
+  /** Why the last `bad-pair` was refused — local log only, never sent. */
+  lastPairFailure(): PairFailure | undefined;
+
+  // -- remote access ---------------------------------------------------------
+  /** Open (config) or close (undefined) the Tailscale path. */
+  setRemote(config: RemoteGuardConfig | undefined): void;
+  remoteConfig(): RemoteGuardConfig | undefined;
+  /** Replace the device table with what was persisted. Expired rows drop. */
+  loadDevices(devices: StoredDevice[]): void;
+  /** Main process only (R8). One live code at a time: minting drops the last. */
+  mintDevicePairCode(): { code: string; expiresAt: number };
+  /** Drop any unspent device pair code. */
+  cancelDevicePairCodes(): void;
+  /** Spend a code from the pairing form's POST and mint the device token. */
+  completeDevicePair(
+    code: string,
+    name: string,
+  ): { ok: true; device: DeviceView; setCookie: string } | { ok: false; reason: DevicePairFailure };
+  listDevices(): DeviceView[];
+  revokeDevice(id: string): boolean;
+  revokeAllDevices(): number;
+  /** Record the Tailscale machine a device last came from. */
+  setDeviceNode(id: string, node: string): void;
 };
+
+export type PairFailure = 'unknown' | 'expired';
 
 export type GuardOptions = {
   token: string;
   port: number;
   /** Always the literal loopback address; parameterised only for tests. */
   host?: string;
+  /** Clock seam for the pair-code TTL; tests only. */
+  now?: () => number;
+  /** Called with the whole table whenever a device is added, removed, expired,
+   *  renamed or its lastSeen moved. The caller persists it (R10, R11). */
+  onDevicesChanged?: (devices: StoredDevice[]) => void;
 };
 
 // ---------------------------------------------------------------------------
@@ -161,6 +325,24 @@ function readQueryToken(url: string | undefined): string | undefined {
   return params.get(TOKEN_QUERY_PARAM) ?? undefined;
 }
 
+function readQueryParam(url: string | undefined, name: string): string | undefined {
+  if (!url) return undefined;
+  const q = url.indexOf('?');
+  if (q === -1) return undefined;
+  return new URLSearchParams(url.slice(q + 1)).get(name) ?? undefined;
+}
+
+/** The same path and query with `name` removed — the post-pair redirect. */
+function withoutQueryParam(url: string, name: string): string {
+  const q = url.indexOf('?');
+  if (q === -1) return url;
+  const params = new URLSearchParams(url.slice(q + 1));
+  params.delete(name);
+  const rest = params.toString();
+  const path = url.slice(0, q) || '/';
+  return rest ? `${path}?${rest}` : path;
+}
+
 // ---------------------------------------------------------------------------
 // The one unauthenticated path
 // ---------------------------------------------------------------------------
@@ -199,14 +381,209 @@ function isPublicManifestRequest(req: IncomingMessage): boolean {
 // The guard
 // ---------------------------------------------------------------------------
 
-export function createGuard({ token, port, host = '127.0.0.1' }: GuardOptions): Guard {
+/** Trim, drop control characters, cap. Empty after that is refused. */
+export function sanitizeDeviceName(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, DEVICE_NAME_MAX);
+}
+
+export function createGuard({
+  token,
+  port,
+  host = '127.0.0.1',
+  now = Date.now,
+  onDevicesChanged,
+}: GuardOptions): Guard {
   const expectedHost = `${host}:${port}`;
   const expectedOrigin = `http://${host}:${port}`;
+
+  // sha256(code) -> expiry (epoch ms). Spent codes are deleted, so "already
+  // used" and "never issued" look the same here, which is all R6 needs.
+  const pairCodes = new Map<string, number>();
+  // sha256(browser token). Launch-scoped: nothing here is persisted.
+  const browserTokens = new Set<string>();
+  let lastFailure: PairFailure | undefined;
+
+  // -- remote state ------------------------------------------------------------
+  let remote: RemoteGuardConfig | undefined;
+  // sha256(device token) -> record. The id is what the UI and revoke use.
+  const devices = new Map<string, StoredDevice>();
+  // sha256(device pair code) -> expiry. At most one live at a time.
+  const devicePairCodes = new Map<string, number>();
+
+  const deviceCookieFor = (value: string): string =>
+    `${DEVICE_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${DEVICE_COOKIE_MAX_AGE_S}`;
+
+  const viewOf = (d: StoredDevice): DeviceView => {
+    const { tokenHash: _hash, ...rest } = d;
+    return { ...rest, expiresAt: d.lastSeenAt + DEVICE_IDLE_EXPIRY_MS };
+  };
+
+  const devicesChanged = (): void => {
+    try {
+      onDevicesChanged?.([...devices.values()].map((d) => ({ ...d })));
+    } catch {
+      // persistence must never fail a request
+    }
+  };
+
+  /** Drop devices idle past R13. True when anything was dropped. */
+  function purgeExpiredDevices(at: number): boolean {
+    let dropped = false;
+    for (const [hash, d] of devices) {
+      if (d.lastSeenAt + DEVICE_IDLE_EXPIRY_MS <= at) {
+        devices.delete(hash);
+        dropped = true;
+      }
+    }
+    return dropped;
+  }
+
+  function peekDevicePairCode(code: string): DevicePairFailure | undefined {
+    const expires = devicePairCodes.get(sha256(code));
+    if (expires === undefined) return 'unknown';
+    if (expires <= now()) return 'expired';
+    return undefined;
+  }
+
+  // The remote path (see the block comment above DEVICE_COOKIE). Reached only
+  // when the request carries serve's identity header or names the Tailscale
+  // host; everything else takes the loopback path below, unchanged.
+  function checkRemote(
+    req: IncomingMessage,
+    requireOrigin: boolean,
+    login: string | string[] | undefined,
+  ): GuardVerdict {
+    if (!remote) return { ok: false, status: 403, reason: 'remote-off' };
+
+    // -- 2. identity --------------------------------------------------------
+    // Missing (a request that names the Tailscale host but did not come through
+    // serve, or came from a tagged node serve sends no identity for),
+    // duplicated, or someone else's tailnet login: all refused.
+    const who = single(login);
+    if (who === undefined || who !== remote.ownerLogin) {
+      return { ok: false, status: 403, reason: 'remote-bad-login' };
+    }
+
+    // -- 1. Host / Origin -----------------------------------------------------
+    // RA-1 NOTE: serve is documented to forward the client's Host unchanged
+    // (`<machine>.<tailnet>.ts.net:8443`). Until that is measured on a real
+    // tailnet the loopback Host is also accepted ON THIS PATH ONLY — it still
+    // needs the owner header AND a device token, so it opens nothing the
+    // loopback path does not already guard. Drop it once measured.
+    const h = single(req.headers.host);
+    if (h === undefined || !(remote.hosts.includes(h) || h === expectedHost)) {
+      return { ok: false, status: 403, reason: 'bad-host' };
+    }
+    const origin = single(req.headers.origin);
+    if (origin !== undefined && !remote.origins.includes(origin)) {
+      return { ok: false, status: 403, reason: 'bad-origin' };
+    }
+    if (origin === undefined && requireOrigin) {
+      return { ok: false, status: 403, reason: 'missing-origin' };
+    }
+
+    if (!requireOrigin && isPublicManifestRequest(req)) {
+      return { ok: true, principal: 'public' };
+    }
+
+    const method = (req.method ?? '').toUpperCase();
+    const url = req.url ?? '/';
+    const q = url.indexOf('?');
+    const pathname = q === -1 ? url : url.slice(0, q);
+
+    // -- pairing (R8, R9) -----------------------------------------------------
+    // The form POST. Origin is MANDATORY here (a browser always sends it on a
+    // form POST), which is what keeps a cross-site page from submitting it.
+    if (!requireOrigin && pathname === DEVICE_PAIR_PATH) {
+      if (method !== 'POST' || origin === undefined) {
+        return { ok: false, status: 403, reason: 'bad-device-pair' };
+      }
+      return { ok: true, principal: 'pairing', pairSubmit: true };
+    }
+
+    const cookieToken = readCookie(single(req.headers.cookie), DEVICE_COOKIE);
+    let device: StoredDevice | undefined;
+    if (cookieToken !== undefined) {
+      const hash = sha256(cookieToken);
+      const found = devices.get(hash);
+      if (found) {
+        const at = now();
+        if (found.lastSeenAt + DEVICE_IDLE_EXPIRY_MS <= at) {
+          devices.delete(hash);
+          devicesChanged();
+        } else {
+          device = found;
+          if (at - found.lastSeenAt >= DEVICE_TOUCH_INTERVAL_MS) {
+            found.lastSeenAt = at; // R13: every use extends the window
+            devicesChanged();
+          }
+        }
+      }
+    }
+
+    const pairCode =
+      !requireOrigin && method === 'GET' ? readQueryParam(url, DEVICE_PAIR_QUERY_PARAM) : undefined;
+    if (pairCode !== undefined) {
+      // An already-paired device reopening an old link: just drop the code.
+      if (device) {
+        return { ok: true, principal: 'remote', deviceId: device.id, redirect: withoutQueryParam(url, DEVICE_PAIR_QUERY_PARAM) };
+      }
+      const failure = peekDevicePairCode(pairCode);
+      if (failure) {
+        lastFailure = failure === 'expired' ? 'expired' : 'unknown';
+        return { ok: false, status: 403, reason: 'bad-device-pair' };
+      }
+      return { ok: true, principal: 'pairing', pairForm: { code: pairCode } };
+    }
+
+    if (!device) {
+      return {
+        ok: false,
+        status: 403,
+        reason: cookieToken === undefined ? 'missing-token' : 'bad-token',
+      };
+    }
+    return { ok: true, principal: 'remote', deviceId: device.id };
+  }
+
+  const cookieFor = (value: string): string =>
+    `${TOKEN_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict`;
+
+  function purgeExpired(at: number): void {
+    for (const [hash, expires] of pairCodes) if (expires <= at) pairCodes.delete(hash);
+  }
+
+  /** Spend a code. True exactly once per minted code, within its TTL. */
+  function consumePairCode(code: string): boolean {
+    const hash = sha256(code);
+    const expires = pairCodes.get(hash);
+    if (expires === undefined) {
+      lastFailure = 'unknown';
+      return false;
+    }
+    pairCodes.delete(hash);
+    if (expires <= now()) {
+      lastFailure = 'expired';
+      return false;
+    }
+    return true;
+  }
 
   // Order matters for diagnosis, not for security — all four are mandatory, so
   // any single failure is a 403 and the reason is only ever logged locally,
   // never returned to the caller (see the 403 body in next-server.ts).
   function checkCommon(req: IncomingMessage, requireOrigin: boolean): GuardVerdict {
+    // -- 0. Which path ---------------------------------------------------------
+    // serve's identity header, or the Tailscale Host, routes to the remote
+    // rules. Neither is a credential on its own; the remote path demands both
+    // plus a device token.
+    const login = req.headers[TAILSCALE_LOGIN_HEADER];
+    const hostHeader = single(req.headers.host);
+    if (login !== undefined || (hostHeader !== undefined && remote?.hosts.includes(hostHeader))) {
+      return checkRemote(req, requireOrigin, login);
+    }
+
     // -- 1. Host ------------------------------------------------------------
     // Exact match. NOT a `startsWith`/`includes` test: `127.0.0.1:8080.evil.com`
     // contains the expected string, and a rebound DNS name resolving to
@@ -234,7 +611,7 @@ export function createGuard({ token, port, host = '127.0.0.1' }: GuardOptions): 
     // AFTER Host and Origin, so those two still gate it; before the token,
     // which is the only control this waives. Upgrades are excluded outright.
     if (!requireOrigin && isPublicManifestRequest(req)) {
-      return { ok: true };
+      return { ok: true, principal: 'public' };
     }
 
     // -- 4. Session token ---------------------------------------------------
@@ -243,24 +620,50 @@ export function createGuard({ token, port, host = '127.0.0.1' }: GuardOptions): 
     const queryToken = readQueryToken(req.url);
     const presented = headerToken ?? cookieToken ?? queryToken;
 
-    if (presented === undefined) {
-      return { ok: false, status: 403, reason: 'missing-token' };
-    }
-    if (!tokensMatch(token, presented)) {
-      return { ok: false, status: 403, reason: 'bad-token' };
+    // Window token on any carrier; a browser token on the cookie only.
+    let principal: 'window' | 'browser' | undefined;
+    if (presented !== undefined && tokensMatch(token, presented)) principal = 'window';
+    else if (
+      headerToken === undefined &&
+      cookieToken !== undefined &&
+      browserTokens.has(sha256(cookieToken))
+    ) {
+      principal = 'browser';
     }
 
-    // Promote a URL-borne token to a cookie so the rest of the session needs no
-    // URL rewriting. Only on the query path: re-setting it on every request
-    // would be pointless churn on an HttpOnly cookie that cannot be cleared by
-    // script anyway.
-    if (headerToken === undefined && cookieToken === undefined) {
+    // -- 4b. Pair code (browser-access R5) ----------------------------------
+    // Plain GET navigations only — never an upgrade, never a write. A request
+    // that already authenticates simply has the stale code stripped: reopening
+    // an old pair link in a browser that is already paired is not an error.
+    const pairCode =
+      !requireOrigin && (req.method ?? '').toUpperCase() === 'GET'
+        ? readQueryParam(req.url, PAIR_QUERY_PARAM)
+        : undefined;
+    if (pairCode !== undefined) {
+      const redirect = withoutQueryParam(req.url ?? '/', PAIR_QUERY_PARAM);
+      if (principal !== undefined) return { ok: true, principal, redirect };
+      if (!consumePairCode(pairCode)) return { ok: false, status: 403, reason: 'bad-pair' };
+      const browserToken = mintSessionToken();
+      browserTokens.add(sha256(browserToken));
+      return { ok: true, principal: 'browser', redirect, setCookie: cookieFor(browserToken) };
+    }
+
+    if (principal === undefined) {
       return {
-        ok: true,
-        setCookie: `${TOKEN_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+        ok: false,
+        status: 403,
+        reason: presented === undefined ? 'missing-token' : 'bad-token',
       };
     }
-    return { ok: true };
+
+    // Promote a URL-borne window token to a cookie so the rest of the session
+    // needs no URL rewriting. Only on the query path: re-setting it on every
+    // request would be pointless churn on an HttpOnly cookie that cannot be
+    // cleared by script anyway.
+    if (principal === 'window' && headerToken === undefined && cookieToken === undefined) {
+      return { ok: true, principal, setCookie: cookieFor(token) };
+    }
+    return { ok: true, principal };
   }
 
   return {
@@ -268,5 +671,96 @@ export function createGuard({ token, port, host = '127.0.0.1' }: GuardOptions): 
     expectedOrigin,
     checkRequest: (req) => checkCommon(req, false),
     checkUpgrade: (req) => checkCommon(req, true),
+    mintPairCode(): string {
+      const at = now();
+      purgeExpired(at);
+      const code = randomBytes(32).toString('base64url');
+      pairCodes.set(sha256(code), at + PAIR_CODE_TTL_MS);
+      return code;
+    },
+    revokeBrowserTokens(): number {
+      const n = browserTokens.size;
+      browserTokens.clear();
+      return n;
+    },
+    browserTokenCount: () => browserTokens.size,
+    lastPairFailure: () => lastFailure,
+
+    setRemote(config) {
+      remote = config
+        ? { hosts: [...config.hosts], origins: [...config.origins], ownerLogin: config.ownerLogin }
+        : undefined;
+    },
+    remoteConfig: () => remote,
+    loadDevices(list) {
+      devices.clear();
+      for (const d of list) {
+        if (!d || typeof d.tokenHash !== 'string' || typeof d.id !== 'string') continue;
+        devices.set(d.tokenHash, { ...d });
+      }
+      if (purgeExpiredDevices(now())) devicesChanged();
+    },
+    mintDevicePairCode() {
+      devicePairCodes.clear(); // one live code: a new QR retires the old one
+      const code = randomBytes(32).toString('base64url');
+      const expiresAt = now() + DEVICE_PAIR_CODE_TTL_MS;
+      devicePairCodes.set(sha256(code), expiresAt);
+      return { code, expiresAt };
+    },
+    cancelDevicePairCodes() {
+      devicePairCodes.clear();
+    },
+    completeDevicePair(code, rawName) {
+      const failure = peekDevicePairCode(code);
+      if (failure) {
+        devicePairCodes.delete(sha256(code));
+        return { ok: false, reason: failure };
+      }
+      const name = sanitizeDeviceName(rawName);
+      // A blank name leaves the code live so the form can be resubmitted.
+      if (!name) return { ok: false, reason: 'bad-name' };
+      devicePairCodes.delete(sha256(code));
+      const at = now();
+      const deviceToken = mintSessionToken();
+      const record: StoredDevice = {
+        id: randomBytes(9).toString('base64url'),
+        name,
+        pairedAt: at,
+        lastSeenAt: at,
+        tokenHash: sha256(deviceToken),
+      };
+      devices.set(record.tokenHash, record);
+      devicesChanged();
+      return { ok: true, device: viewOf(record), setCookie: deviceCookieFor(deviceToken) };
+    },
+    listDevices() {
+      if (purgeExpiredDevices(now())) devicesChanged();
+      return [...devices.values()].map(viewOf).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+    },
+    revokeDevice(id) {
+      for (const [hash, d] of devices) {
+        if (d.id === id) {
+          devices.delete(hash);
+          devicesChanged();
+          return true;
+        }
+      }
+      return false;
+    },
+    revokeAllDevices() {
+      const n = devices.size;
+      devices.clear();
+      devicePairCodes.clear();
+      if (n > 0) devicesChanged();
+      return n;
+    },
+    setDeviceNode(id, node) {
+      for (const d of devices.values()) {
+        if (d.id === id && d.lastNode !== node) {
+          d.lastNode = node;
+          devicesChanged();
+        }
+      }
+    },
   };
 }

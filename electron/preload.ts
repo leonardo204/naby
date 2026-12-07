@@ -423,6 +423,39 @@ const appMenu = {
   },
 };
 
+/**
+ * browser-access R1/R8: open this machine's browser on naby, cut every browser
+ * off, and count them. The one-time code never reaches this side — main opens
+ * the URL itself.
+ */
+const browserAccess = {
+  open: (): Promise<Result<null>> => ipcRenderer.invoke('browser-access:open'),
+  revoke: (): Promise<Result<{ revoked: number }>> => ipcRenderer.invoke('browser-access:revoke'),
+  status: (): Promise<Result<{ available: boolean; connected: number }>> =>
+    ipcRenderer.invoke('browser-access:status'),
+};
+
+/**
+ * remote-access (specs/remote-access.md R8, R14, R19, R30): the office PC's
+ * Settings → Remote access. Pairing is window-only (R8): the one-time code
+ * rides the returned URL/QR to THIS screen and nowhere else. Shapes are
+ * `RemoteAccessStatus` / `RemoteDevice` in src/runtime/remote-access.ts.
+ */
+const remoteAccess = {
+  status: (): Promise<Result<unknown>> => ipcRenderer.invoke('remote-access:status'),
+  setEnabled: (on: boolean): Promise<Result<unknown>> =>
+    ipcRenderer.invoke('remote-access:set-enabled', { on }),
+  pairDevice: (): Promise<Result<{ url: string; expiresAt: number; qrSvg: string }>> =>
+    ipcRenderer.invoke('remote-access:pair'),
+  cancelPair: (): Promise<Result<null>> => ipcRenderer.invoke('remote-access:cancel-pair'),
+  revokeDevice: (id: string): Promise<Result<{ revoked: boolean }>> =>
+    ipcRenderer.invoke('remote-access:revoke-device', { id }),
+  revokeAllDevices: (): Promise<Result<{ revoked: number }>> =>
+    ipcRenderer.invoke('remote-access:revoke-all'),
+  setOpenAtLogin: (on: boolean): Promise<Result<{ openAtLogin: boolean }>> =>
+    ipcRenderer.invoke('remote-access:set-open-at-login', { on }),
+};
+
 contextBridge.exposeInMainWorld('naby', {
   /** Per-launch session token (design §5.4). Required on every request. */
   sessionToken,
@@ -455,6 +488,10 @@ contextBridge.exposeInMainWorld('naby', {
   notifications,
   /** Application-menu commands (Settings, Cmd/Ctrl+,). */
   appMenu,
+  /** Settings → Browser support: open in browser, disconnect browsers. */
+  browserAccess,
+  /** Settings → Remote access (Tailscale): switch, devices, pairing. */
+  remoteAccess,
   /** Resolve a File dropped from the OS (Finder/Explorer) to its absolute path.
    *  `File.path` was removed in Electron 32, so this is the only supported way to
    *  recover the on-disk path of a dragged file — used to insert an absolute path

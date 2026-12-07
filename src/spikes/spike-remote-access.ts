@@ -1,0 +1,347 @@
+// src/spikes/spike-remote-access.ts
+//
+// SPIKE-REMOTE-ACCESS — remote-access RA-1 (Tailscale CLI parsing), RA-2 (the
+// guard's remote path: owner header + device token, R5, R8–R15) and RA-3 (the
+// power-reason set, R16). Everything here is pure: `electron/hardening.ts`,
+// `electron/tailscale.ts` and `electron/power-policy.ts` import nothing from
+// Electron, so this runs under tsx with hand-built requests.
+//
+// NOT covered here, by design: a real tailnet. The Host value serve forwards,
+// the identity header on a real request, and the QR flow on a phone are on the
+// field-check list in specs/remote-access.md §7.
+//
+// Run: npm run spike:remote-access
+
+import type { IncomingMessage } from 'node:http';
+import {
+  createGuard,
+  DEVICE_COOKIE,
+  DEVICE_IDLE_EXPIRY_MS,
+  DEVICE_PAIR_CODE_TTL_MS,
+  DEVICE_PAIR_PATH,
+  DEVICE_PAIR_QUERY_PARAM,
+  sanitizeDeviceName,
+  TAILSCALE_LOGIN_HEADER,
+  TOKEN_COOKIE,
+  TOKEN_HEADER,
+  type GuardVerdict,
+  type StoredDevice,
+} from '../../electron/hardening.js';
+import { blockerWanted, withReason, type PowerReason } from '../../electron/power-policy.js';
+import {
+  findTailscale,
+  parsePmsetBatt,
+  parsePmsetSleepDisabled,
+  parseServeStatus,
+  parseTailscaleStatus,
+  parseWhoisNode,
+  remoteEndpoint,
+  serveOffArgs,
+  serveOnArgs,
+  servePointsAt,
+  tailnetPeerAddress,
+} from '../../electron/tailscale.js';
+
+let failures = 0;
+function check(name: string, cond: boolean, detail?: unknown): void {
+  if (cond) console.log(`PASS  ${name}`);
+  else {
+    failures++;
+    console.log(`FAIL  ${name}${detail === undefined ? '' : `  ${JSON.stringify(detail)}`}`);
+  }
+}
+
+// ===========================================================================
+// RA-1 — Tailscale CLI output
+// ===========================================================================
+
+const STATUS_OK = JSON.stringify({
+  BackendState: 'Running',
+  Self: {
+    DNSName: 'office.tail1234.ts.net.',
+    UserID: 42,
+    KeyExpiry: '2027-05-01T00:00:00Z',
+  },
+  User: { '42': { LoginName: 'me@example.com' }, '7': { LoginName: 'other@example.com' } },
+  CurrentTailnet: { Name: 'example.com', MagicDNSSuffix: 'tail1234.ts.net', MagicDNSEnabled: true },
+  CertDomains: ['office.tail1234.ts.net'],
+});
+
+{
+  const s = parseTailscaleStatus(STATUS_OK);
+  check('status: running, dns name without trailing dot', s?.running === true && s.dnsName === 'office.tail1234.ts.net', s);
+  check('status: owner login comes from Self.UserID', s?.loginName === 'me@example.com', s);
+  check('status: MagicDNS and HTTPS certs read', s?.magicDns === true && s.httpsCerts === true, s);
+  check('status: key expiry read', s?.keyExpiry === '2027-05-01T00:00:00Z', s);
+
+  const noExpiry = parseTailscaleStatus(
+    JSON.stringify({ ...JSON.parse(STATUS_OK), Self: { DNSName: 'office.tail1234.ts.net.', UserID: 42 } }),
+  );
+  check('status: missing KeyExpiry = expiry disabled (null)', noExpiry?.keyExpiry === null, noExpiry);
+
+  const noCerts = parseTailscaleStatus(JSON.stringify({ ...JSON.parse(STATUS_OK), CertDomains: null }));
+  check('status: no CertDomains = HTTPS certs off', noCerts?.httpsCerts === false, noCerts);
+
+  const loggedOut = parseTailscaleStatus(JSON.stringify({ BackendState: 'NeedsLogin', Self: { DNSName: '' } }));
+  check('status: NeedsLogin is not running', loggedOut?.running === false && loggedOut.backendState === 'NeedsLogin', loggedOut);
+
+  check('status: garbage is undefined', parseTailscaleStatus('not json') === undefined);
+}
+
+{
+  const host = 'office.tail1234.ts.net';
+  const serveJson = JSON.stringify({
+    TCP: { '8443': { HTTPS: true }, '443': { HTTPS: true } },
+    Web: {
+      [`${host}:8443`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:51234' } } },
+      [`${host}:443`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } },
+    },
+  });
+  const e = parseServeStatus(serveJson, host, 8443);
+  check('serve: our entry found with its proxy target', e.exists && e.proxy === 'http://127.0.0.1:51234' && !e.funnel, e);
+  check('serve: points at this launch port', servePointsAt(e, 51234));
+  check('serve: a different port is stale (R3)', !servePointsAt(e, 50000));
+  check('serve: localhost spelling and trailing slash accepted', servePointsAt({ exists: true, proxy: 'http://localhost:51234/', funnel: false }, 51234));
+  check('serve: the user 443 entry is not ours', parseServeStatus(serveJson, host, 8443).proxy !== 'http://127.0.0.1:3000');
+
+  const funnel = parseServeStatus(
+    JSON.stringify({ ...JSON.parse(serveJson), AllowFunnel: { [`${host}:8443`]: true } }),
+    host,
+    8443,
+  );
+  check('serve: Funnel on our port detected (R4)', funnel.funnel);
+  check('serve: empty output = no entry', !parseServeStatus('', host, 8443).exists);
+
+  check(
+    'serve: on/off args touch only 8443 (R2, R6)',
+    JSON.stringify(serveOnArgs(8443, 51234)) === JSON.stringify(['serve', '--bg', '--https=8443', 'http://127.0.0.1:51234']) &&
+      JSON.stringify(serveOffArgs(8443)) === JSON.stringify(['serve', '--https=8443', 'off']),
+  );
+  const ep = remoteEndpoint(host);
+  check('endpoint: url/host/origin exact', ep.url === `https://${host}:8443` && ep.host === `${host}:8443` && ep.origin === ep.url, ep);
+}
+
+{
+  check(
+    'cli: macOS app bundle path first (R7)',
+    findTailscale('darwin', { PATH: '/usr/bin' }, (p) => p.startsWith('/Applications/Tailscale.app')) ===
+      '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+  );
+  check('cli: none found = undefined', findTailscale('darwin', { PATH: '' }, () => false) === undefined);
+  check(
+    'cli: Windows Program Files',
+    (findTailscale('win32', { ProgramFiles: 'C:\\Program Files', Path: '' }, (p) => p.endsWith('tailscale.exe')) ?? '').includes('Tailscale'),
+  );
+  check('whois: computed name', parseWhoisNode(JSON.stringify({ Node: { ComputedName: 'home-pc', Name: 'home-pc.tail.ts.net.' } })) === 'home-pc');
+  check('peer: CGNAT first hop accepted', tailnetPeerAddress('100.101.102.103, 127.0.0.1') === '100.101.102.103');
+  check('peer: non-tailnet refused', tailnetPeerAddress('192.168.0.5') === undefined && tailnetPeerAddress('100.200.1.1') === undefined);
+  check('pmset: SleepDisabled 1', parsePmsetSleepDisabled('System-wide power settings:\n SleepDisabled\t\t1\n') === true);
+  check('pmset: SleepDisabled 0', parsePmsetSleepDisabled(' SleepDisabled\t\t0\n') === false);
+  check('pmset: absent', parsePmsetSleepDisabled('Currently in use:\n') === undefined);
+  const batt = parsePmsetBatt("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%; discharging;");
+  check('pmset batt: laptop on battery', batt.hasBattery && batt.onBattery === true, batt);
+  const ac = parsePmsetBatt("Now drawing from 'AC Power'\n");
+  check('pmset batt: desktop on AC', !ac.hasBattery && ac.onBattery === false, ac);
+}
+
+// ===========================================================================
+// RA-2 — the guard's remote path
+// ===========================================================================
+
+const PORT = 51234;
+const LOOP_HOST = `127.0.0.1:${PORT}`;
+const TOKEN = 'a'.repeat(64);
+const TS_HOST = 'office.tail1234.ts.net:8443';
+const TS_ORIGIN = `https://${TS_HOST}`;
+const OWNER = 'me@example.com';
+
+function req(opts: { url?: string; method?: string; headers?: Record<string, string | string[]> }): IncomingMessage {
+  return {
+    url: opts.url ?? '/',
+    method: opts.method ?? 'GET',
+    headers: { host: LOOP_HOST, ...(opts.headers ?? {}) },
+  } as unknown as IncomingMessage;
+}
+const remoteHeaders = (extra: Record<string, string> = {}) => ({
+  host: TS_HOST,
+  [TAILSCALE_LOGIN_HEADER]: OWNER,
+  ...extra,
+});
+function deviceCookie(setCookie: string): string {
+  const m = new RegExp(`^${DEVICE_COOKIE}=([^;]+)`).exec(setCookie);
+  return m ? decodeURIComponent(m[1]!) : '';
+}
+const deny = (v: GuardVerdict, reason: string) => !v.ok && v.reason === reason;
+
+let clock = 1_000_000;
+let persisted: StoredDevice[] = [];
+let persistCalls = 0;
+const guard = createGuard({
+  token: TOKEN,
+  port: PORT,
+  now: () => clock,
+  onDevicesChanged: (d) => {
+    persisted = d;
+    persistCalls++;
+  },
+});
+
+// -- remote off --------------------------------------------------------------
+{
+  const v = guard.checkRequest(req({ headers: remoteHeaders() }));
+  check('remote off: a Tailscale request is refused (remote-off)', deny(v, 'remote-off'), v);
+  const w = guard.checkRequest(req({ headers: { [TOKEN_HEADER]: TOKEN } }));
+  check('loopback window path unchanged', w.ok && w.principal === 'window', w);
+}
+
+guard.setRemote({ hosts: [TS_HOST], origins: [TS_ORIGIN], ownerLogin: OWNER });
+
+// -- identity ------------------------------------------------------------------
+{
+  const noLogin = guard.checkRequest(req({ headers: { host: TS_HOST } }));
+  check('Tailscale host without identity header -> remote-bad-login', deny(noLogin, 'remote-bad-login'), noLogin);
+  const other = guard.checkRequest(req({ headers: remoteHeaders({ [TAILSCALE_LOGIN_HEADER]: 'someone@else.com' }) }));
+  check('another tailnet login -> remote-bad-login (R12)', deny(other, 'remote-bad-login'), other);
+  const dup = guard.checkRequest(
+    req({ headers: { host: TS_HOST, [TAILSCALE_LOGIN_HEADER]: [OWNER, OWNER] } }),
+  );
+  check('duplicated identity header -> refused', deny(dup, 'remote-bad-login'), dup);
+  const badHost = guard.checkRequest(req({ headers: remoteHeaders({ host: 'office.tail1234.ts.net.evil.com:8443' }) }));
+  check('suffix-extended host -> bad-host (R5 exact match)', deny(badHost, 'bad-host'), badHost);
+  const badOrigin = guard.checkRequest(req({ headers: remoteHeaders({ origin: 'https://evil.example' }) }));
+  check('foreign origin -> bad-origin', deny(badOrigin, 'bad-origin'), badOrigin);
+}
+
+// -- a window/browser token is not a device token -------------------------------
+{
+  const w = guard.checkRequest(req({ headers: remoteHeaders({ [TOKEN_HEADER]: TOKEN }) }));
+  check('window token on the remote path -> refused', !w.ok, w);
+  const c = guard.checkRequest(req({ headers: remoteHeaders({ cookie: `${TOKEN_COOKIE}=${TOKEN}` }) }));
+  check('window cookie on the remote path -> refused', !c.ok, c);
+  const none = guard.checkRequest(req({ headers: remoteHeaders() }));
+  check('no device cookie -> missing-token', deny(none, 'missing-token'), none);
+}
+
+// -- pairing (R8, R9) --------------------------------------------------------------
+const { code, expiresAt } = guard.mintDevicePairCode();
+check('device pair code >= 256 bits, 5-minute TTL', Buffer.from(code, 'base64url').length >= 32 && expiresAt === clock + DEVICE_PAIR_CODE_TTL_MS);
+{
+  const form = guard.checkRequest(req({ url: `/?${DEVICE_PAIR_QUERY_PARAM}=${code}`, headers: remoteHeaders() }));
+  check('pair link -> naming form (code not yet spent)', form.ok && form.principal === 'pairing' && form.pairForm?.code === code, form);
+  const again = guard.checkRequest(req({ url: `/?${DEVICE_PAIR_QUERY_PARAM}=${code}`, headers: remoteHeaders() }));
+  check('reloading the form is fine before submit', again.ok && again.principal === 'pairing', again);
+
+  const loopPair = guard.checkRequest(req({ url: `/?${DEVICE_PAIR_QUERY_PARAM}=${code}` }));
+  check('pair link over loopback (no identity) -> not a pairing', !(loopPair.ok && loopPair.principal === 'pairing'), loopPair);
+
+  const postNoOrigin = guard.checkRequest(req({ url: DEVICE_PAIR_PATH, method: 'POST', headers: remoteHeaders() }));
+  check('form POST without Origin -> refused', deny(postNoOrigin, 'bad-device-pair'), postNoOrigin);
+  const post = guard.checkRequest(req({ url: DEVICE_PAIR_PATH, method: 'POST', headers: remoteHeaders({ origin: TS_ORIGIN }) }));
+  check('form POST with our Origin -> pairSubmit', post.ok && post.pairSubmit === true, post);
+  const getPath = guard.checkRequest(req({ url: DEVICE_PAIR_PATH, headers: remoteHeaders() }));
+  check('GET on the POST path -> refused', deny(getPath, 'bad-device-pair'), getPath);
+}
+const blank = guard.completeDevicePair(code, '   \u0000 ');
+check('blank name -> bad-name and the code stays live', !blank.ok && blank.reason === 'bad-name', blank);
+const paired = guard.completeDevicePair(code, '  집 PC  ');
+check('valid submit -> device minted with a clean name', paired.ok && paired.device.name === '집 PC', paired);
+const devToken = paired.ok ? deviceCookie(paired.setCookie) : '';
+check(
+  'device cookie is Secure; HttpOnly; SameSite=Strict; persistent',
+  paired.ok && /Secure/.test(paired.setCookie) && /HttpOnly/.test(paired.setCookie) && /SameSite=Strict/.test(paired.setCookie) && /Max-Age=\d+/.test(paired.setCookie),
+  paired.ok ? paired.setCookie.replace(devToken, '<t>') : paired,
+);
+check('code is single-use', (() => { const r = guard.completeDevicePair(code, 'x'); return !r.ok && r.reason === 'unknown'; })());
+check('persisted: hash only, never the token', persisted.length === 1 && !JSON.stringify(persisted).includes(devToken) && persisted[0]!.tokenHash.length === 64, persisted);
+const deviceId = paired.ok ? paired.device.id : '';
+
+{
+  const ok = guard.checkRequest(req({ headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${devToken}` }) }));
+  check('paired device passes as remote', ok.ok && ok.principal === 'remote' && ok.deviceId === deviceId, ok);
+  const ws = guard.checkUpgrade(req({ headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${devToken}`, origin: TS_ORIGIN }) }));
+  check('paired device WebSocket with our Origin passes', ws.ok && ws.principal === 'remote', ws);
+  const wsNoOrigin = guard.checkUpgrade(req({ headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${devToken}` }) }));
+  check('WebSocket without Origin still refused', deny(wsNoOrigin, 'missing-origin'), wsNoOrigin);
+  const loop = guard.checkRequest(req({ headers: { cookie: `${DEVICE_COOKIE}=${devToken}` } }));
+  check('device token over loopback WITHOUT identity -> refused (R12)', !loop.ok, loop);
+  const loopHostRemote = guard.checkRequest(
+    req({ headers: { host: LOOP_HOST, [TAILSCALE_LOGIN_HEADER]: OWNER, cookie: `${DEVICE_COOKIE}=${devToken}` } }),
+  );
+  check('RA-1 pending: loopback Host with identity + device token passes (measure, then drop)', loopHostRemote.ok && loopHostRemote.principal === 'remote', loopHostRemote);
+  const stale = guard.checkRequest(req({ url: `/x?${DEVICE_PAIR_QUERY_PARAM}=old`, headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${devToken}` }) }));
+  check('paired device reopening an old link -> redirect without code', stale.ok && stale.redirect === '/x', stale);
+}
+
+// -- expiry: 30 days from last use, sliding (R13) ------------------------------------
+{
+  const before = persistCalls;
+  clock += DEVICE_IDLE_EXPIRY_MS - 1_000;
+  const ok = guard.checkRequest(req({ headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${devToken}` }) }));
+  check('used just before 30 days -> still valid, and extended', ok.ok && persistCalls > before, ok);
+  clock += DEVICE_IDLE_EXPIRY_MS - 1_000;
+  const ok2 = guard.checkRequest(req({ headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${devToken}` }) }));
+  check('sliding: 59 days after pairing, 29 since last use -> valid', ok2.ok, ok2);
+  clock += DEVICE_IDLE_EXPIRY_MS;
+  const gone = guard.checkRequest(req({ headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${devToken}` }) }));
+  check('30 idle days -> bad-token and the device is dropped', deny(gone, 'bad-token') && guard.listDevices().length === 0, gone);
+}
+
+// -- expired code ------------------------------------------------------------------
+{
+  const c2 = guard.mintDevicePairCode().code;
+  clock += DEVICE_PAIR_CODE_TTL_MS;
+  const v = guard.checkRequest(req({ url: `/?${DEVICE_PAIR_QUERY_PARAM}=${c2}`, headers: remoteHeaders() }));
+  check('expired pair code -> bad-device-pair', deny(v, 'bad-device-pair'), v);
+  const r = guard.completeDevicePair(c2, 'late');
+  check('expired code cannot be submitted', !r.ok && r.reason === 'expired', r);
+  const c3 = guard.mintDevicePairCode().code;
+  const c4 = guard.mintDevicePairCode().code;
+  check('a new QR retires the previous code', (() => { const a = guard.completeDevicePair(c3, 'a'); return !a.ok; })() && guard.completeDevicePair(c4, 'b').ok);
+}
+
+// -- revoke (R14, R15) and reload (R10) -------------------------------------------------
+{
+  const c = guard.mintDevicePairCode().code;
+  const p2 = guard.completeDevicePair(c, '폰');
+  const t2 = p2.ok ? deviceCookie(p2.setCookie) : '';
+  check('two devices listed', guard.listDevices().length === 2);
+  const id2 = p2.ok ? p2.device.id : '';
+  check('revoke one -> true', guard.revokeDevice(id2));
+  const after = guard.checkRequest(req({ headers: remoteHeaders({ cookie: `${DEVICE_COOKIE}=${t2}` }) }));
+  check('revoked device -> 403 next request', deny(after, 'bad-token'), after);
+  check('unknown id -> false', !guard.revokeDevice('nope'));
+
+  // Reload from what was persisted: a fresh guard (next launch) still knows it.
+  const g2 = createGuard({ token: 'b'.repeat(64), port: 50001, now: () => clock });
+  g2.loadDevices(persisted);
+  g2.setRemote({ hosts: [TS_HOST], origins: [TS_ORIGIN], ownerLogin: OWNER });
+  const remaining = persisted.length;
+  check('device table survives a restart (R10)', g2.listDevices().length === remaining && remaining === 1, persisted.length);
+  check('revoke all', guard.revokeAllDevices() === 1 && guard.listDevices().length === 0);
+  guard.setRemote(undefined);
+  const off = guard.checkRequest(req({ headers: remoteHeaders() }));
+  check('switching off closes the remote path', deny(off, 'remote-off'), off);
+}
+
+check('device name sanitised and capped', sanitizeDeviceName('a\u0007b' + 'x'.repeat(100)).length === 60 && !sanitizeDeviceName('a\u0007b').includes('\u0007'));
+
+// ===========================================================================
+// RA-3 — one blocker, a set of reasons (R16)
+// ===========================================================================
+{
+  let r = new Set<PowerReason>();
+  check('no reason -> not wanted', !blockerWanted(r));
+  r = withReason(r, 'remote-access', true);
+  check('remote access alone -> wanted', blockerWanted(r));
+  r = withReason(r, 'telegram', true);
+  r = withReason(r, 'telegram', false);
+  check('telegram stopping does not release while remote access holds it', blockerWanted(r));
+  r = withReason(r, 'remote-access', false);
+  check('last reason gone -> released', !blockerWanted(r));
+  const frozen = new Set<PowerReason>(['telegram']);
+  withReason(frozen, 'remote-access', true);
+  check('withReason does not mutate its input', frozen.size === 1);
+}
+
+console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
+process.exit(failures === 0 ? 0 : 1);

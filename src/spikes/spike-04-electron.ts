@@ -278,6 +278,67 @@ function evaluate(outcome: ChildOutcome): Check[] {
       label: 'foreign Host on the manifest → 403 (Host is still checked first)',
     },
   ];
+  // browser-access BA-1: the one-time pair code, live.
+  hardenCases.push(
+    { key: 'pair-redirect', expect: 302, label: 'fresh pair code → 302 (code spent, browser cookie set)' },
+    { key: 'pair-reuse', expect: 403, label: 'the same pair code again → 403 (single use)' },
+    { key: 'pair-cookie', expect: 200, label: 'browser cookie from the pair → 200' },
+    { key: 'pair-revoke', expect: 403, label: 'browser cookie after revoke → 403' },
+  );
+  {
+    const r = findHarden(obs, 'pair-redirect');
+    checks.push({
+      name: '(c) hardening — the pair redirect drops the code and sets a browser-only token',
+      pass: r?.locationHasCode === false && r?.cookieDiffersFromWindow === true,
+      evidence: r
+        ? `location=${String(r.location)} locationHasCode=${String(r.locationHasCode)} cookieDiffersFromWindow=${String(r.cookieDiffersFromWindow)}`
+        : "no probe result for 'pair-redirect'",
+    });
+    const v = findHarden(obs, 'pair-revoke');
+    checks.push({
+      name: '(c) hardening — revoke severs a browser WebSocket',
+      pass: v?.wsOpened === true && v?.wsClosed === true && v?.revoked === 1,
+      evidence: v
+        ? `wsOpened=${String(v.wsOpened)} wsClosed=${String(v.wsClosed)} revoked=${String(v.revoked)}`
+        : "no probe result for 'pair-revoke'",
+    });
+  }
+  // remote-access RA-2: the device path, live (fake tailnet identity).
+  hardenCases.push(
+    { key: 'remote-form', expect: 200, label: 'remote pair link with owner identity → 200 naming form' },
+    { key: 'remote-other-login', expect: 403, label: 'remote pair link from another tailnet login → 403' },
+    { key: 'remote-pair-post', expect: 303, label: 'naming form POST → 303 with a device cookie' },
+    { key: 'remote-device-ok', expect: 200, label: 'device cookie + owner identity → 200' },
+    { key: 'remote-device-no-identity', expect: 403, label: 'device cookie over loopback without identity → 403 (R12)' },
+    { key: 'remote-revoke', expect: 403, label: 'device cookie after revoke → 403 (R15)' },
+    { key: 'remote-off', expect: 403, label: 'remote path closed → 403' },
+  );
+  {
+    const v = findHarden(obs, 'remote-revoke');
+    checks.push({
+      name: '(c2) remote — revoking a device severs its WebSocket',
+      pass: v?.wsOpened === true && v?.wsClosed === true && v?.revoked === true,
+      evidence: v
+        ? `wsOpened=${String(v.wsOpened)} wsClosed=${String(v.wsClosed)} revoked=${String(v.revoked)}`
+        : "no probe result for 'remote-revoke'",
+    });
+    const a = obs.find((o) => o.event === 'remote-audit');
+    const ops = Array.isArray(a?.ops) ? (a.ops as string[]) : [];
+    checks.push({
+      name: '(c2) remote — pairing, revoke and refusals reach the activity log with no code or token (R31)',
+      pass: ['device_paired', 'device_revoked', 'remote_refused'].every((op) => ops.includes(op)) && a?.leaksSecret === false,
+      evidence: a ? `ops=${ops.join(',')} leaksSecret=${String(a.leaksSecret)}` : 'no `remote-audit` observation',
+    });
+  }
+  {
+    const a = obs.find((o) => o.event === 'browser-audit');
+    const ops = Array.isArray(a?.ops) ? (a.ops as string[]) : [];
+    checks.push({
+      name: '(c) hardening — pair spent / refused / revoke reach the activity log, with no code or token in it',
+      pass: ['pair_used', 'pair_refused', 'revoked'].every((op) => ops.includes(op)) && a?.leaksSecret === false,
+      evidence: a ? `ops=${ops.join(',')} leaksSecret=${String(a.leaksSecret)}` : 'no `browser-audit` observation',
+    });
+  }
   for (const c of hardenCases) {
     const o = findHarden(obs, c.key);
     checks.push({

@@ -1377,6 +1377,20 @@ export {
   type QueryHeaderOptions,
 } from './providers/chatgpt-oauth.js';
 
+// remote-access (specs/remote-access.md) — wire shapes and the main→shell
+// bridge for the device list (R14). The guard itself lives in electron/.
+export {
+  PRINCIPAL_HEADER,
+  getRemoteAccessBridge,
+  installRemoteAccessBridge,
+  principalOf,
+  type RemoteAccessBridge,
+  type RemoteAccessProblem,
+  type RemoteAccessStatus,
+  type RemoteDevice,
+  type RequestPrincipal,
+} from './runtime/remote-access.js';
+
 // F1-07 — usage accounting and the price table behind the cost display.
 export {
   costOfUsage,

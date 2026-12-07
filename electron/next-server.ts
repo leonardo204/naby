@@ -67,7 +67,16 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import { createGuard, type Guard } from './hardening.js';
+import {
+  createGuard,
+  DEVICE_PAIR_PATH,
+  PAIR_QUERY_PARAM,
+  TAILSCALE_LOGIN_HEADER,
+  type Guard,
+  type GuardVerdict,
+  type RemoteGuardConfig,
+  type StoredDevice,
+} from './hardening.js';
 import type { TelegramChatControl } from './telegram-power.js';
 
 // ---------------------------------------------------------------------------
@@ -157,6 +166,19 @@ export type EmbeddedServer = {
   readonly guard: Guard;
   /** Outcome of the post-boot background wiring — see `startBackgroundServices`. */
   readonly services: BackgroundServices;
+  /** browser-access R1/R3: `http://127.0.0.1:<port>/?pair=<fresh code>`. Main
+   *  process only — there is no HTTP route that reaches this. */
+  browserPairUrl(): string;
+  /** browser-access R8: revoke every browser token and sever the WebSockets
+   *  they opened. Returns how many tokens were live. */
+  revokeBrowserAccess(): number;
+  // -- remote access (remote-access R5, R8, R14, R15) ------------------------
+  /** Open or close the Tailscale path. Closing severs every remote socket. */
+  setRemote(config: RemoteGuardConfig | undefined): void;
+  /** Cut one paired device off: its token and its open WebSockets. */
+  revokeDevice(id: string): boolean;
+  /** Cut every paired device off. Returns how many there were. */
+  revokeAllDevices(): number;
   /** Idempotent. Resolves once the listener is closed and Next has shut down. */
   close(): Promise<void>;
 };
@@ -170,7 +192,29 @@ export type StartOptions = {
   userDataDir: string;
   dev?: boolean;
   log?: (msg: string) => void;
+  /** browser-access R17: pair codes spent or refused, and revokes — for the
+   *  activity log. Never carries a code or a token. */
+  onBrowserAccess?: (event: BrowserAccessEvent) => void;
+  /** remote-access R31: pairing, revokes and refusals — reasons only. */
+  onRemoteAccess?: (event: RemoteAccessEvent) => void;
+  /** remote-access R10/R11: persist the device table (hashes only). */
+  onDevicesChanged?: (devices: StoredDevice[]) => void;
+  /** A paired device made a request — for the last-machine whois (R11).
+   *  `forwardedFor` is serve's X-Forwarded-For, untouched. */
+  onDeviceSeen?: (deviceId: string, forwardedFor: string | undefined) => void;
 };
+
+export type RemoteAccessEvent =
+  | { op: 'device_paired'; deviceId: string }
+  | { op: 'device_pair_refused'; reason: 'unknown' | 'expired' | 'bad-name' }
+  | { op: 'device_revoked'; deviceId: string }
+  | { op: 'devices_revoked'; count: number }
+  | { op: 'remote_refused'; reason: string };
+
+export type BrowserAccessEvent =
+  | { op: 'pair_used' }
+  | { op: 'pair_refused'; reason: 'unknown' | 'expired' }
+  | { op: 'revoked'; count: number };
 
 // ---------------------------------------------------------------------------
 // Writable caches (design §2.3) — best-effort, deliberately not load-bearing.
@@ -315,9 +359,127 @@ async function startBackgroundServices(opts: {
 // Boot
 // ---------------------------------------------------------------------------
 
+// browser-access R6. Static, no script, no external assets — it is served to a
+// caller that failed authentication, so it must reveal nothing and load nothing.
+const PAIR_DENIED_PAGE = `<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>naby</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#222;line-height:1.6}</style>
+</head><body>
+<h1>연결 링크를 쓸 수 없습니다</h1>
+<p>이미 쓴 링크이거나 1분이 지났습니다. 나비 앱의 '브라우저에서 열기'로 다시 열어 주세요.</p>
+<p lang="en">This link was already used or has expired. Open it again with "Open in Browser" in the naby app.</p>
+</body></html>
+`;
+
+// remote-access R8/R9. The naming form a remote device sees after opening the
+// pairing link. Static, no script: the code rides a hidden field to the POST,
+// which spends it. `escapeHtml` because the code is echoed back.
+function escapeHtml(v: string): string {
+  return v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function devicePairForm(code: string, retry: boolean): string {
+  return `<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>naby</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:12vh auto;padding:0 1.5rem;color:#222;line-height:1.6}
+input{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin:.5rem 0 1rem;border:1px solid #bbb;border-radius:6px}
+button{font:inherit;padding:.6rem 1.2rem;border:0;border-radius:6px;background:#0053db;color:#fff}</style>
+</head><body>
+<h1>이 기기를 나비에 연결합니다</h1>
+<p>나중에 기기 목록에서 알아볼 수 있게 이름을 적어 주세요.</p>
+${retry ? '<p style="color:#b00020">이름을 적어 주세요.</p>' : ''}
+<form method="post" action="${DEVICE_PAIR_PATH}">
+<input type="hidden" name="code" value="${escapeHtml(code)}">
+<label for="name">기기 이름 (Device name)</label>
+<input id="name" name="name" maxlength="60" required autofocus placeholder="예: 집 PC, 내 폰">
+<button type="submit">연결</button>
+</form>
+</body></html>
+`;
+}
+
+const DEVICE_PAIR_DENIED_PAGE = `<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>naby</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#222;line-height:1.6}</style>
+</head><body>
+<h1>연결 링크를 쓸 수 없습니다</h1>
+<p>이미 쓴 링크이거나 5분이 지났습니다. 사무실 PC의 나비 앱에서 설정 → 원격 접속 → '기기 연결'로 새 QR을 만들어 주세요.</p>
+<p lang="en">This link was already used or has expired. Create a new one in the naby app on the office PC: Settings → Remote access → Pair a device.</p>
+</body></html>
+`;
+
+const REMOTE_DENIED_PAGE = `<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>naby</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#222;line-height:1.6}</style>
+</head><body>
+<h1>이 기기는 연결돼 있지 않습니다</h1>
+<p>연결이 끊겼거나 30일 동안 쓰지 않았습니다. 사무실 PC의 나비 앱에서 설정 → 원격 접속 → '기기 연결'로 다시 연결해 주세요.</p>
+<p lang="en">This device is not paired (disconnected, or unused for 30 days). Pair it again from the naby app on the office PC.</p>
+</body></html>
+`;
+
+/** Read a small urlencoded body. Anything over `limit` bytes is refused. */
+function readSmallForm(req: IncomingMessage, limit = 4096): Promise<URLSearchParams | undefined> {
+  return new Promise((resolve) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > limit) {
+        resolve(undefined);
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(new URLSearchParams(Buffer.concat(chunks).toString('utf8'))));
+    req.on('error', () => resolve(undefined));
+  });
+}
+
+/** The trusted principal header (src/runtime/remote-access.ts PRINCIPAL_HEADER).
+ *  Overwritten on every request that passes, so a caller can never supply it. */
+const PRINCIPAL_HEADER = 'x-naby-principal';
+
+function stampPrincipal(req: IncomingMessage, verdict: GuardVerdict): void {
+  delete req.headers[PRINCIPAL_HEADER];
+  if (verdict.ok) req.headers[PRINCIPAL_HEADER] = verdict.principal;
+}
+
 export async function startEmbeddedNextServer(opts: StartOptions): Promise<EmbeddedServer> {
   const { shellDir, token, userDataDir, dev = false } = opts;
   const log = opts.log ?? (() => {});
+  const audit = (event: BrowserAccessEvent): void => {
+    try {
+      opts.onBrowserAccess?.(event);
+    } catch {
+      // auditing must never fail a request
+    }
+  };
+
+  const auditRemote = (event: RemoteAccessEvent): void => {
+    try {
+      opts.onRemoteAccess?.(event);
+    } catch {
+      // auditing must never fail a request
+    }
+  };
+  // R31 refusals, at most one line per reason per minute: a misbehaving client
+  // on the tailnet must not be able to fill the activity log.
+  const lastRefusalAt = new Map<string, number>();
+  const auditRefusal = (reason: string): void => {
+    const at = Date.now();
+    if (at - (lastRefusalAt.get(reason) ?? 0) < 60_000) return;
+    lastRefusalAt.set(reason, at);
+    auditRemote({ op: 'remote_refused', reason });
+  };
+  const isRemoteRequest = (req: IncomingMessage): boolean =>
+    req.headers[TAILSCALE_LOGIN_HEADER] !== undefined ||
+    (guard?.remoteConfig()?.hosts.includes(String(req.headers.host)) ?? false);
 
   applyWritableCacheEnv(userDataDir);
 
@@ -354,6 +516,80 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
     res.end('403 Forbidden\n');
   };
 
+  // browser-access R6: a spent, expired or unknown pair code gets a page that
+  // says what to do next. It is the same page for all three — WHICH one is
+  // logged locally only, like every other deny reason.
+  const denyPair = (res: ServerResponse): void => {
+    const reason = guard?.lastPairFailure() ?? 'unknown';
+    log(`[hardening] 403 bad-pair (${reason})`);
+    audit({ op: 'pair_refused', reason });
+    res.writeHead(403, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end(PAIR_DENIED_PAGE);
+  };
+
+  // WebSockets opened with a BROWSER token, so R8's revoke can cut them. The
+  // window's own sockets are never in here.
+  const browserSockets = new Set<Duplex>();
+  // remote-access R15: sockets per paired device, so one revoke cuts just them.
+  const remoteSockets = new Map<string, Set<Duplex>>();
+  const severDevice = (id: string): void => {
+    for (const socket of remoteSockets.get(id) ?? []) socket.destroy();
+    remoteSockets.delete(id);
+  };
+  const severAllRemote = (): void => {
+    for (const id of [...remoteSockets.keys()]) severDevice(id);
+  };
+
+  const denyRemote = (res: ServerResponse, reason: string): void => {
+    log(`[hardening] 403 remote ${reason}`);
+    auditRefusal(reason);
+    res.writeHead(403, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end(reason === 'bad-device-pair' ? DEVICE_PAIR_DENIED_PAGE : REMOTE_DENIED_PAGE);
+  };
+
+  const htmlNoStore = {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-frame-options': 'DENY',
+  };
+
+  // R9: the form POST spends the code, sets the device cookie and lands on `/`.
+  const completePairing = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const form = await readSmallForm(req);
+    const code = form?.get('code') ?? '';
+    const result = guard!.completeDevicePair(code, form?.get('name') ?? '');
+    if (!result.ok) {
+      if (result.reason === 'bad-name') {
+        res.writeHead(400, htmlNoStore);
+        res.end(devicePairForm(code, true));
+        return;
+      }
+      log(`[hardening] device pair refused (${result.reason})`);
+      auditRemote({ op: 'device_pair_refused', reason: result.reason });
+      res.writeHead(403, htmlNoStore);
+      res.end(DEVICE_PAIR_DENIED_PAGE);
+      return;
+    }
+    log(`[hardening] device paired (${result.device.id})`);
+    auditRemote({ op: 'device_paired', deviceId: result.device.id });
+    res.writeHead(303, {
+      location: '/',
+      'set-cookie': result.setCookie,
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end();
+  };
+
   // EVERY request passes through here before it can reach Next. The guard is
   // the outermost layer by construction: `handle` is not even reachable from
   // any other listener, so there is no route that can be added later that
@@ -369,10 +605,42 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
     }
     const verdict = guard.checkRequest(req);
     if (!verdict.ok) {
-      deny(res, verdict.reason);
+      if (verdict.reason === 'bad-pair') denyPair(res);
+      else if (isRemoteRequest(req)) denyRemote(res, verdict.reason);
+      else deny(res, verdict.reason);
       return;
     }
+    stampPrincipal(req, verdict);
+    if (verdict.principal === 'pairing') {
+      if (verdict.pairSubmit) {
+        void completePairing(req, res);
+        return;
+      }
+      res.writeHead(200, htmlNoStore);
+      res.end(devicePairForm(verdict.pairForm?.code ?? '', false));
+      return;
+    }
+    if (verdict.principal === 'remote' && verdict.deviceId) {
+      try {
+        const xff = req.headers['x-forwarded-for'];
+        opts.onDeviceSeen?.(verdict.deviceId, typeof xff === 'string' ? xff : undefined);
+      } catch {
+        // observation only
+      }
+    }
     if (verdict.setCookie) res.setHeader('set-cookie', verdict.setCookie);
+    if (verdict.redirect !== undefined) {
+      // A redirect that SETS a browser cookie is a code just spent; one that
+      // does not is a stale link opened by a browser already paired.
+      if (verdict.principal === 'browser' && verdict.setCookie) audit({ op: 'pair_used' });
+      res.writeHead(302, {
+        location: verdict.redirect,
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      });
+      res.end();
+      return;
+    }
     void handle(req, res);
   });
 
@@ -390,9 +658,22 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
     const verdict = guard.checkUpgrade(req);
     if (!verdict.ok) {
       log(`[hardening] 403 upgrade ${verdict.reason}`);
+      if (isRemoteRequest(req)) auditRefusal(verdict.reason);
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
+    }
+    stampPrincipal(req, verdict);
+    if (verdict.principal === 'browser') {
+      browserSockets.add(socket);
+      socket.once('close', () => browserSockets.delete(socket));
+    }
+    if (verdict.principal === 'remote' && verdict.deviceId) {
+      const id = verdict.deviceId;
+      const set = remoteSockets.get(id) ?? new Set<Duplex>();
+      set.add(socket);
+      remoteSockets.set(id, set);
+      socket.once('close', () => remoteSockets.get(id)?.delete(socket));
     }
     // The shell's WS routes (`/ws/session-stream`, `/ws/global-state`) get first
     // refusal, then Next. `shell/server.mjs` does exactly this, and omitting it
@@ -423,7 +704,7 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
     throw new Error(`refusing to serve: bound to ${address}, expected 127.0.0.1`);
   }
 
-  guard = createGuard({ token, port });
+  guard = createGuard({ token, port, onDevicesChanged: opts.onDevicesChanged });
 
   // ---- 2. Next, against the now-bound handle ------------------------------
   //
@@ -503,6 +784,38 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
     origin: `http://127.0.0.1:${port}`,
     guard,
     services,
+    browserPairUrl(): string {
+      const code = guard!.mintPairCode();
+      return `http://127.0.0.1:${port}/?${PAIR_QUERY_PARAM}=${encodeURIComponent(code)}`;
+    },
+    revokeBrowserAccess(): number {
+      const revoked = guard!.revokeBrowserTokens();
+      for (const socket of browserSockets) socket.destroy();
+      browserSockets.clear();
+      log(`[hardening] browser access revoked (${revoked} token(s))`);
+      audit({ op: 'revoked', count: revoked });
+      return revoked;
+    },
+    setRemote(config: RemoteGuardConfig | undefined): void {
+      guard!.setRemote(config);
+      if (!config) severAllRemote();
+    },
+    revokeDevice(id: string): boolean {
+      const existed = guard!.revokeDevice(id);
+      severDevice(id);
+      if (existed) {
+        log(`[hardening] device revoked (${id})`);
+        auditRemote({ op: 'device_revoked', deviceId: id });
+      }
+      return existed;
+    },
+    revokeAllDevices(): number {
+      const n = guard!.revokeAllDevices();
+      severAllRemote();
+      log(`[hardening] all devices revoked (${n})`);
+      auditRemote({ op: 'devices_revoked', count: n });
+      return n;
+    },
     async close(): Promise<void> {
       if (closed) return;
       closed = true;

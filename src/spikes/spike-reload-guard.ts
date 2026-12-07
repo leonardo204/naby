@@ -245,6 +245,20 @@ function main(): void {
       `label=${String(settings?.label)} opened=${opened}`,
     );
   }
+  // -- (g3) Open in Browser (browser-access R1) ------------------------------
+  for (const isMac of [true, false]) {
+    let opened = 0;
+    const template = buildAppMenuTemplate({ isMac, allowReload: false, onOpenInBrowser: () => { opened += 1; } });
+    const host = isMac ? template[0] : template.find((i) => i.label === 'File');
+    const items = Array.isArray(host?.submenu) ? host.submenu : [];
+    const item = items.find((i) => i.label === 'Open in Browser');
+    (item?.click as (() => void) | undefined)?.();
+    record(
+      `(g3) ${isMac ? 'macOS app menu' : 'Windows/Linux File menu'} has Open in Browser, accelerator-less, and it calls through`,
+      !!item && item.accelerator === undefined && opened === 1,
+      `found=${!!item} accelerator=${String(item?.accelerator)} opened=${opened}`,
+    );
+  }
   record(
     '(g2) the macOS app menu keeps About / Hide / Quit',
     ['about', 'hide', 'quit'].every((r) => rolesIn(buildAppMenuTemplate({ isMac: true, allowReload: false }).slice(0, 1)).includes(r)),
@@ -306,7 +320,7 @@ function main(): void {
     const mainSrc = readFileSync(join(REPO, 'electron', 'main.ts'), 'utf8');
     record(
       '(i) main.ts hands the menu the packaged flag',
-      /installApplicationMenu\(\{\s*packaged:\s*app\.isPackaged\s*\}\)/.test(mainSrc),
+      /installApplicationMenu\(\{\s*packaged:\s*app\.isPackaged\s*[,}]/.test(mainSrc),
       'main.ts calls installApplicationMenu({ packaged: app.isPackaged })',
     );
   }

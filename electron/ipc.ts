@@ -27,6 +27,7 @@
 // second boot in the same process (the spike does this) does not hit
 // "Attempted to register a second handler".
 
+import type { RemoteAccessController } from './remote-access.js';
 import {
   app,
   BrowserWindow,
@@ -243,6 +244,27 @@ export const CHANNELS = [
   // WHETHER to fire is decided in the renderer, which is the only place that
   // knows whether the user is already looking at the session in question.
   'notify:show',
+
+  // BROWSER ACCESS (specs/browser-access.md R1, R8). Open the same machine's
+  // default browser on a one-time pair URL, revoke every browser token, and
+  // report how many are live. The pair code itself never crosses IPC: main
+  // mints it and hands the URL straight to the OS, so no renderer — and no
+  // HTTP route — can obtain one (R4).
+  'browser-access:open',
+  'browser-access:revoke',
+  'browser-access:status',
+
+  // REMOTE ACCESS (specs/remote-access.md R8, R14, R16–R20, R30). The switch,
+  // the Tailscale/power readouts, device pairing and disconnects. Pairing is
+  // window-only by construction (R8): this IPC exists only in the desktop
+  // window, and the 5-minute code rides the returned URL/QR to that screen.
+  'remote-access:status',
+  'remote-access:set-enabled',
+  'remote-access:pair',
+  'remote-access:cancel-pair',
+  'remote-access:revoke-device',
+  'remote-access:revoke-all',
+  'remote-access:set-open-at-login',
 ] as const;
 
 export type Channel = (typeof CHANNELS)[number];
@@ -285,7 +307,24 @@ export type IpcDeps = {
    * refuse, exactly as when the dev seal is closed.
    */
   loadChatgptOauth?: () => Promise<ChatgptOauthMain>;
+  /**
+   * browser-access R1/R8. Optional so a harness registers IPC without a
+   * server; the channels then answer `unsupported`-shaped results.
+   */
+  browserAccess?: BrowserAccessControl;
+  /** remote-access. Optional for harnesses; channels then fail cleanly. */
+  remoteAccess?: RemoteAccessController;
   log?: (msg: string) => void;
+};
+
+/** What the IPC layer needs from the embedded server for browser access. */
+export type BrowserAccessControl = {
+  /** Mint a pair code and open the default browser on it. */
+  open(): Promise<void>;
+  /** Revoke every browser token; returns how many were live. */
+  revoke(): number;
+  /** How many browser tokens are live. */
+  count(): number;
 };
 
 /** Registers every channel. Returns a disposer that removes them all. */
@@ -702,6 +741,55 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
     const picked = result.filePaths[0];
     return ok(picked ? picked : null);
   });
+
+  handle('browser-access:open', async () => {
+    if (!deps.browserAccess) return fail('INTERNAL', 'browser access is not available');
+    await deps.browserAccess.open();
+    return ok(null);
+  });
+  handle('browser-access:revoke', () =>
+    ok({ revoked: deps.browserAccess ? deps.browserAccess.revoke() : 0 }),
+  );
+  handle('browser-access:status', () =>
+    ok({ available: deps.browserAccess !== undefined, connected: deps.browserAccess?.count() ?? 0 }),
+  );
+
+  {
+    const ra = deps.remoteAccess;
+    const unavailable = () => fail('INTERNAL', 'remote access is not available');
+    handle('remote-access:status', async () => (ra ? ok(await ra.status()) : unavailable()));
+    handle('remote-access:set-enabled', async (payload) => {
+      if (!ra) return unavailable();
+      const { on } = asObject(payload);
+      if (typeof on !== 'boolean') return fail('INTERNAL', 'on must be a boolean');
+      return ok(await ra.setEnabled(on));
+    });
+    handle('remote-access:pair', async () => {
+      if (!ra) return unavailable();
+      try {
+        return ok(await ra.pairDevice());
+      } catch (err) {
+        return fail('INTERNAL', String(err instanceof Error ? err.message : err));
+      }
+    });
+    handle('remote-access:cancel-pair', () => {
+      ra?.cancelPair();
+      return ok(null);
+    });
+    handle('remote-access:revoke-device', (payload) => {
+      if (!ra) return unavailable();
+      const { id } = asObject(payload);
+      if (typeof id !== 'string' || !id) return fail('INTERNAL', 'id is required');
+      return ok({ revoked: ra.revokeDevice(id) });
+    });
+    handle('remote-access:revoke-all', () => (ra ? ok({ revoked: ra.revokeAllDevices() }) : unavailable()));
+    handle('remote-access:set-open-at-login', (payload) => {
+      if (!ra) return unavailable();
+      const { on } = asObject(payload);
+      if (typeof on !== 'boolean') return fail('INTERNAL', 'on must be a boolean');
+      return ok({ openAtLogin: ra.setOpenAtLogin(on) });
+    });
+  }
 
   handle('notify:show', (payload) => {
     const { kind, locale, label } = asObject(payload);

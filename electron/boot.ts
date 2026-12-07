@@ -17,12 +17,18 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CredentialVault, type SafeStorageLike } from './credentials.js';
 import { mintSessionToken, TOKEN_QUERY_PARAM } from './hardening.js';
-import { registerIpcHandlers } from './ipc.js';
+import { registerIpcHandlers, type BrowserAccessControl } from './ipc.js';
 import { startEmbeddedNextServer, type EmbeddedServer } from './next-server.js';
 import { installReloadGuard } from './reload-guard.js';
 import { ProviderProfileStore } from './providers.js';
 import { looksLikeFreshInstall, WhatsNewStore } from './whats-new.js';
-import { installTelegramPower } from './telegram-power.js';
+import { createPowerBlocker, installTelegramPower } from './telegram-power.js';
+import {
+  createDeviceNodeTracker,
+  createDevicePersistence,
+  createRemoteAccess,
+  type RemoteAccessController,
+} from './remote-access.js';
 import { createUpdater, type Updater } from './updater.js';
 import {
   installWindowStatePersistence,
@@ -98,6 +104,18 @@ type NabyRuntime = {
   /** CO-05 dev seal + token-source seam (both dead unless the flag is set). */
   isChatgptOauthEnabled: (env?: NodeJS.ProcessEnv) => boolean;
   installChatgptTokenSource: (source: ChatgptTokenSource | undefined) => void;
+  /** browser-access R17 — the activity log. Never throws. */
+  logActivity: (kind: 'browser_access' | 'remote_access', payload: Record<string, unknown>) => void;
+  /** remote-access R14 — lends the shell's `/api/naby` the device list. */
+  installRemoteAccessBridge: (
+    bridge:
+      | {
+          listDevices(): unknown[];
+          revokeDevice(id: string): boolean;
+          revokeAllDevices(): number;
+        }
+      | undefined,
+  ) => void;
   /** CO-06 — the account bridge the `/api/naby` server reads to show the chat
    *  bottom-bar ChatGPT chip and to run sign-in/out from inside the iframe. */
   installChatgptOauthBridge: (bridge: ChatgptOauthBridge | undefined) => void;
@@ -128,6 +146,10 @@ export type BootResult = {
    * pointless and a source of flake.
    */
   updater: Updater;
+  /** browser-access R1/R8 — open this machine's browser on naby, revoke, count. */
+  browserAccess: BrowserAccessControl;
+  /** remote-access — Tailscale serve, devices, the settings readouts. */
+  remoteAccess: RemoteAccessController;
   /** The URL to hand `loadURL`, with the first-navigation token attached. */
   windowUrl(pathAndQuery?: string): string;
   /** Lazily opened, main-process-only SQLite store. */
@@ -371,12 +393,34 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
     }
   }
 
+  // remote-access R10/R11: the guard's device table is written through this,
+  // and it exists before the server so the guard has somewhere to write.
+  // `openStore` is only reached on the first debounced write, long after boot.
+  const remoteActivity = (payload: Record<string, unknown>): void => {
+    void loadRuntime()
+      .then((r) => r.logActivity('remote_access', payload))
+      .catch(() => {});
+  };
+  const devicePersistence = createDevicePersistence(() => openStore(), log);
+  let serverRef: EmbeddedServer | undefined;
   const server = await startEmbeddedNextServer({
     shellDir,
     token,
     userDataDir,
     dev: opts.dev ?? false,
     log,
+    // remote-access R31 — reasons and opaque device ids only, never a code,
+    // token or header value.
+    onRemoteAccess: (event) => remoteActivity({ ...event }),
+    onDevicesChanged: (devices) => devicePersistence.onDevicesChanged(devices),
+    onDeviceSeen: createDeviceNodeTracker({ server: () => serverRef }),
+    // browser-access R17. Lazily through the runtime bundle (the one this
+    // process already loads for the store); the event carries no secret.
+    onBrowserAccess: (event) => {
+      void loadRuntime()
+        .then((r) => r.logActivity('browser_access', { ...event }))
+        .catch(() => {});
+    },
   });
 
   // -- Telegram stays awake (electron/telegram-power.ts) ---------------------
@@ -390,7 +434,11 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
   //
   // Never fatal, and never unconditional: with Telegram off there is no loop, so
   // no blocker is ever taken and the machine sleeps exactly as it does today.
-  const telegramPower = installTelegramPower(server.services.telegramControl, log);
+  serverRef = server;
+  // ONE power-save blocker for the process (remote-access R16): Telegram and
+  // remote access each hold a reason on it.
+  const powerBlocker = createPowerBlocker(log);
+  const telegramPower = installTelegramPower(server.services.telegramControl, log, powerBlocker);
 
   // -- store ---------------------------------------------------------------
   //
@@ -419,6 +467,43 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
   // F1-09. Inert until `updater.start()` — see the BootResult field comment.
   const updater = createUpdater({ log });
 
+  // browser-access R1/R8. The pair URL goes straight from the server to the
+  // OS: no renderer, IPC payload or HTTP route ever holds the code (R4).
+  const browserAccess: BrowserAccessControl = {
+    async open() {
+      await shell.openExternal(server.browserPairUrl());
+      log('[browser-access] pair code issued, default browser opened');
+      void loadRuntime()
+        .then((r) => r.logActivity('browser_access', { op: 'pair_issued' }))
+        .catch(() => {});
+    },
+    revoke: () => server.revokeBrowserAccess(),
+    count: () => server.guard.browserTokenCount(),
+  };
+
+  // remote-access. Reads its saved switch and devices, and (when on) points
+  // `tailscale serve` at this launch's port — in the background: Tailscale
+  // being slow or absent must not hold the window.
+  const remoteAccess = createRemoteAccess({
+    server,
+    openStore: () => openStore(),
+    blocker: powerBlocker,
+    devices: devicePersistence,
+    log,
+    audit: (event) => remoteActivity({ ...event }),
+  });
+  // R14: a remote screen has no preload bridge, so the device list reaches it
+  // through `/api/naby`, which reads this globalThis-pinned bridge.
+  void loadRuntime()
+    .then((r) =>
+      r.installRemoteAccessBridge({
+        listDevices: () => remoteAccess.listDevices(),
+        revokeDevice: (id) => remoteAccess.revokeDevice(id),
+        revokeAllDevices: () => remoteAccess.revokeAllDevices(),
+      }),
+    )
+    .catch((err) => log(`[remote-access] bridge not installed: ${String(err)}`));
+
   const disposeIpc = registerIpcHandlers({
     vault,
     profiles,
@@ -430,6 +515,8 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
     // ever calling this, so passing it unconditionally is safe — with the seal
     // closed the loader is never invoked.
     loadChatgptOauth,
+    browserAccess,
+    remoteAccess,
     log,
   });
 
@@ -445,6 +532,8 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
       // blocker still held while the process winds down would keep the machine
       // awake with nothing left listening.
       telegramPower.dispose();
+      await remoteAccess.dispose();
+      powerBlocker.dispose();
       try {
         store?.close();
         if (store) log('[store] closed');
@@ -466,6 +555,8 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
     vault,
     profiles,
     updater,
+    browserAccess,
+    remoteAccess,
     loadRuntime,
     windowUrl(pathAndQuery = '/') {
       // The token rides the FIRST navigation only; the guard converts it to an

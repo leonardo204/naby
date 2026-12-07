@@ -114,3 +114,31 @@ export function blockerAction(held: boolean, wanted: boolean): 'start' | 'stop' 
   if (!wanted && held) return 'stop';
   return 'none';
 }
+
+/**
+ * WHY THE MACHINE IS BEING KEPT AWAKE (remote-access R16).
+ *
+ * Two features need the same `prevent-app-suspension` assertion: the Telegram
+ * listener, and remote access (an office PC that must still answer the home PC
+ * at night). They do NOT each hold their own — two assertions are one too many
+ * to reason about and one too many to leak. Instead each names itself as a
+ * REASON and the single blocker is held while at least one reason stands.
+ */
+export type PowerReason = 'telegram' | 'remote-access';
+
+/** Whether the blocker should be held for this set of reasons. */
+export function blockerWanted(reasons: ReadonlySet<PowerReason>): boolean {
+  return reasons.size > 0;
+}
+
+/** Add or drop one reason; returns a new set (the input is not mutated). */
+export function withReason(
+  reasons: ReadonlySet<PowerReason>,
+  reason: PowerReason,
+  on: boolean,
+): Set<PowerReason> {
+  const next = new Set(reasons);
+  if (on) next.add(reason);
+  else next.delete(reason);
+  return next;
+}

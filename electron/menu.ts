@@ -22,6 +22,8 @@ export type InstallMenuOptions = {
    * explicitly by main.ts so the decision is visible at the call site.
    */
   packaged?: boolean;
+  /** browser-access R1. Called from the menu; a no-op until the server is up. */
+  onOpenInBrowser?: () => void;
 };
 
 export function installApplicationMenu(opts: InstallMenuOptions = {}): void {
@@ -36,6 +38,7 @@ export function installApplicationMenu(opts: InstallMenuOptions = {}): void {
       const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
       win?.webContents.send('app-menu:open-settings');
     },
+    onOpenInBrowser: opts.onOpenInBrowser,
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

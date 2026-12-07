@@ -53,14 +53,22 @@ export type MenuTemplateOptions = {
   allowReload: boolean;
   /** Settings → open the app Settings modal. See decision 3 in the header. */
   onOpenSettings?: () => void;
+  /** browser-access R1: open this machine's default browser on naby. */
+  onOpenInBrowser?: () => void;
 };
 
 export function buildAppMenuTemplate(opts: MenuTemplateOptions): MenuItemConstructorOptions[] {
-  const { isMac, allowReload, onOpenSettings } = opts;
+  const { isMac, allowReload, onOpenSettings, onOpenInBrowser } = opts;
   const settingsItem: MenuItemConstructorOptions = {
     label: isMac ? 'Settings…' : 'Settings',
     accelerator: 'CmdOrCtrl+,',
     click: () => onOpenSettings?.(),
+  };
+  // browser-access R1 (2026-10-30 decision): macOS app menu, File elsewhere.
+  // No accelerator — it is not something anyone does often enough to need one.
+  const openInBrowserItem: MenuItemConstructorOptions = {
+    label: 'Open in Browser',
+    click: () => onOpenInBrowser?.(),
   };
 
   return [
@@ -75,6 +83,7 @@ export function buildAppMenuTemplate(opts: MenuTemplateOptions): MenuItemConstru
               { role: 'about' as const },
               { type: 'separator' as const },
               settingsItem,
+              openInBrowserItem,
               { type: 'separator' as const },
               { role: 'services' as const },
               { type: 'separator' as const },
@@ -104,6 +113,7 @@ export function buildAppMenuTemplate(opts: MenuTemplateOptions): MenuItemConstru
           : [
               { type: 'separator' as const },
               settingsItem,
+              openInBrowserItem,
               { type: 'separator' as const },
               { role: 'quit' as const },
             ]),

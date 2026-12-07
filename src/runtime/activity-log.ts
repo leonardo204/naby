@@ -202,6 +202,13 @@ export type ActivityKind =
   // answered. Never the content that was read.
   | 'cross_project_access'
   // -- accounting -----------------------------------------------------------
+  // browser-access R17: pair codes issued/spent/refused, browser tokens revoked.
+  // Never a code or a token value.
+  | 'browser_access'
+  // remote-access R31: switch on/off, serve changes, device pairing (success
+  // and refusal reason), revokes, and refused remote requests (reason only).
+  // Never a code, a token or a request header value.
+  | 'remote_access'
   | 'usage';
 
 /** One line of the log, as it is written. */
