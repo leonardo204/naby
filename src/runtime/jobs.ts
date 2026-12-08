@@ -439,6 +439,7 @@ export function resetJobRegistry(): void {
 // ---------------------------------------------------------------------------
 
 function writeRecord(dir: string, record: JobRecord): void {
+  terminalRecords.delete(recordPathFor(dir, record.id));
   try {
     writeFileSync(recordPathFor(dir, record.id), `${JSON.stringify(record, null, 2)}\n`, 'utf8');
   } catch {
@@ -447,7 +448,22 @@ function writeRecord(dir: string, record: JobRecord): void {
   }
 }
 
+// Finished records, by path. A terminal record is never rewritten (the only
+// writes are at start and at the ending), so once read it can be served from
+// memory: `listJobs` used to re-read and re-parse every record on disk — 430 of
+// them on a real machine — synchronously, on every poll of the jobs indicator.
+const terminalRecords = new Map<string, JobRecord>();
+
 function readRecord(dir: string, id: string): JobRecord | undefined {
+  const path = recordPathFor(dir, id);
+  const cached = terminalRecords.get(path);
+  if (cached) return { ...cached };
+  const rec = readRecordFromDisk(dir, id);
+  if (rec && isTerminalJobStatus(rec.status)) terminalRecords.set(path, rec);
+  return rec;
+}
+
+function readRecordFromDisk(dir: string, id: string): JobRecord | undefined {
   try {
     const raw = readFileSync(recordPathFor(dir, id), 'utf8');
     const parsed: unknown = JSON.parse(raw);

@@ -375,6 +375,14 @@ export class MemoryStore implements Store {
     return [...this.state(sessionId).messages];
   }
 
+  countMessages(sessionId: string): number {
+    return this.state(sessionId).messages.length;
+  }
+
+  getUserMessages(sessionId: string): RuntimeMessage[] {
+    return this.state(sessionId).messages.filter((m) => m.role === 'user');
+  }
+
   stampTurnEnd(sessionId: string, turn: TurnStats): boolean {
     const messages = this.state(sessionId).messages;
     for (let i = messages.length - 1; i >= 0; i--) {

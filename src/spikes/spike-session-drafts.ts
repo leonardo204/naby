@@ -138,12 +138,30 @@ function migration(dir: string): void {
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='session_drafts'")
     .get();
   probe.close();
-  check(`migration: user_version is ${SCHEMA_VERSION}`, v === SCHEMA_VERSION && SCHEMA_VERSION === 21, String(v));
+  check(`migration: user_version is ${SCHEMA_VERSION}`, v === SCHEMA_VERSION && SCHEMA_VERSION >= 21, String(v));
   check('migration: session_drafts exists', table !== undefined);
 
   const again = new SqliteStore(path);
   check('migration: second reopen keeps the draft', again.getSessionDraft(oldId)?.text === 'kept');
   again.close();
+}
+
+// Performance read helpers (2026-12-08): user rows only, and a count that reads
+// no payload. Both drivers must agree with the full transcript.
+function readHelpers(store: SqliteStore | MemoryStore, label: string): void {
+  const sid = store.createSession('mock').sessionId;
+  check(`${label}: empty session counts 0`, store.countMessages(sid) === 0);
+  store.appendMessage(sid, { role: 'user', content: 'first ask' });
+  store.appendMessage(sid, { role: 'assistant', content: 'x'.repeat(10_000) });
+  store.appendMessage(sid, { role: 'user', content: 'second ask' });
+  const all = store.getMessages(sid);
+  const users = store.getUserMessages(sid);
+  check(`${label}: countMessages equals the transcript length`, store.countMessages(sid) === all.length && all.length === 3);
+  check(
+    `${label}: getUserMessages is the user rows of getMessages, in order`,
+    JSON.stringify(users.map((m) => m.content)) === JSON.stringify(all.filter((m) => m.role === 'user').map((m) => m.content)),
+  );
+  if (store instanceof SqliteStore) store.close();
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'naby-spike-drafts-'));
@@ -154,6 +172,8 @@ try {
   const b = exercise('memory', new MemoryStore());
   check('drivers agree', JSON.stringify(a) === JSON.stringify(b), `${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
   migration(dir);
+  readHelpers(new SqliteStore(join(dir, 'helpers.db')), 'sqlite');
+  readHelpers(new MemoryStore(), 'memory');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -401,7 +401,12 @@ function openSilently(path: string): DatabaseSyncType {
 // session (text + attached file paths + the screen that wrote it). A new table
 // (IF NOT EXISTS), purely additive, no backfill: no draft was ever persisted.
 // Session state: deleted with its session and with the project that owns it.
-export const SCHEMA_VERSION = 21;
+// v22 (performance, 2026-12-08): eval_events_by_agent_kind — the ledger reads
+// one kind at a time (growthRead `readLedgerByKind`), newest first. With only
+// (agent_id, at) SQLite walked every row of the agent (60k autonomous rows on a
+// real DB) and sorted them to return 200 check-ins; the "/" palette pays this
+// for every open composer on window focus. An index only, IF NOT EXISTS.
+export const SCHEMA_VERSION = 22;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -775,6 +780,7 @@ CREATE TABLE IF NOT EXISTS eval_events (
   excluded     INTEGER NOT NULL DEFAULT 0  -- 1 = degenerate, kept but not scored
 );
 CREATE INDEX IF NOT EXISTS eval_events_by_agent ON eval_events (agent_id, at);
+CREATE INDEX IF NOT EXISTS eval_events_by_agent_kind ON eval_events (agent_id, kind, at, id);
 CREATE INDEX IF NOT EXISTS eval_events_by_session ON eval_events (session_id);
 
 -- v8 (Phase 3 P3-M8a). How far the session-reflection pass has read each
@@ -2152,6 +2158,24 @@ export class SqliteStore implements Store {
     this.assertOpen();
     const rows = this.db
       .prepare('SELECT payload FROM messages WHERE session_id = ? ORDER BY seq ASC')
+      .all(sessionId) as { payload: string }[];
+    return rows.map((r) => JSON.parse(r.payload) as RuntimeMessage);
+  }
+
+  countMessages(sessionId: string): number {
+    this.assertOpen();
+    const row = this.db.prepare('SELECT count(*) AS n FROM messages WHERE session_id = ?').get(sessionId) as
+      | { n: number }
+      | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  getUserMessages(sessionId: string): RuntimeMessage[] {
+    this.assertOpen();
+    // `role` sits before `payload` in the row, so the big payloads of the
+    // other rows are never materialised.
+    const rows = this.db
+      .prepare("SELECT payload FROM messages WHERE session_id = ? AND role = 'user' ORDER BY seq ASC")
       .all(sessionId) as { payload: string }[];
     return rows.map((r) => JSON.parse(r.payload) as RuntimeMessage);
   }

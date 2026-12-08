@@ -1701,6 +1701,16 @@ export interface Store {
   /** The session's full transcript, in append order. */
   getMessages(sessionId: string): RuntimeMessage[];
 
+  /** Only the `user` rows, in append order. For views that need what the user
+   *  typed (titles, previews, search): the full transcript of a long session is
+   *  tens of MB of assistant and tool payloads, and reading it on the main
+   *  thread on every store write is what froze the app (the recent-sessions
+   *  snapshot read ~30 MB to keep ~0.3 MB). */
+  getUserMessages(sessionId: string): RuntimeMessage[];
+
+  /** How many messages the session holds, without reading any of them. */
+  countMessages(sessionId: string): number;
+
   /**
    * Record how the just-finished turn went, on the LAST assistant row of the
    * session.

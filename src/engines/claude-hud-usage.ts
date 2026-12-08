@@ -78,7 +78,7 @@
 // (rule 1 there). Email is read only to LABEL the comparison for a human reading
 // a tooltip, never to decide it.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -182,14 +182,33 @@ export type ClaudeAccountIdentity = {
  * is not ours, and it grows fields constantly.
  */
 export function readClaudeIdentity(path: string): ClaudeAccountIdentity | undefined {
+  // CACHED BY (mtime, size). `.claude.json` is Claude Code's whole state file —
+  // hundreds of KB that grow with every project it has seen — and the settings
+  // read (`/api/naby` GET) parsed it once per account on every call, on the
+  // main thread. A stat is microseconds; the parse is not. Any write by Claude
+  // Code changes mtime or size and the next read parses again.
+  let stamp: string;
+  try {
+    const st = statSync(path);
+    stamp = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    identityCache.delete(path);
+    return undefined;
+  }
+  const hit = identityCache.get(path);
+  if (hit && hit.stamp === stamp) return hit.value;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
     return undefined;
   }
-  return readClaudeIdentityFrom(parsed);
+  const value = readClaudeIdentityFrom(parsed);
+  identityCache.set(path, { stamp, value });
+  return value;
 }
+
+const identityCache = new Map<string, { stamp: string; value: ClaudeAccountIdentity | undefined }>();
 
 /** The pure half of the above, so the shape rules are exercised against fixtures
  *  rather than against whatever happens to be on the developer's disk. */
