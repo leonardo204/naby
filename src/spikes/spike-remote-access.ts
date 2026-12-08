@@ -31,6 +31,8 @@ import {
 } from '../../electron/hardening.js';
 import { blockerWanted, withReason, type PowerReason } from '../../electron/power-policy.js';
 import {
+  cliEnv,
+  execCli,
   findTailscale,
   parsePmsetBatt,
   parsePmsetSleepDisabled,
@@ -56,6 +58,26 @@ function check(name: string, cond: boolean, detail?: unknown): void {
 // ===========================================================================
 // RA-1 — Tailscale CLI output
 // ===========================================================================
+
+// The macOS bundle binary opens a second GUI unless it is told to be the CLI.
+// A Finder-launched app has no TERM, so the runner must always say so.
+check('cliEnv forces TAILSCALE_BE_CLI and keeps the rest', (() => {
+  const e = cliEnv({ PATH: '/usr/bin' });
+  return e.TAILSCALE_BE_CLI === '1' && e.PATH === '/usr/bin';
+})());
+if (process.platform !== 'win32') {
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join: pjoin } = await import('node:path');
+  const fake = pjoin(mkdtempSync(pjoin(tmpdir(), 'naby-ts-')), 'tailscale');
+  writeFileSync(fake, '#!/bin/sh\nprintf "%s" "$TAILSCALE_BE_CLI"\n');
+  chmodSync(fake, 0o755);
+  const savedTerm = process.env.TERM;
+  delete process.env.TERM;
+  const r = await execCli(fake, ['status', '--json']);
+  if (savedTerm !== undefined) process.env.TERM = savedTerm;
+  check('execCli passes TAILSCALE_BE_CLI=1 to the CLI without a TERM', r.ok && r.stdout === '1', r);
+}
 
 const STATUS_OK = JSON.stringify({
   BackendState: 'Running',

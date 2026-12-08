@@ -258,12 +258,23 @@ export function parsePmsetBatt(output: string): { onBattery?: boolean; hasBatter
 export type CliResult = { ok: boolean; stdout: string; stderr: string; timedOut?: boolean };
 export type CliRunner = (file: string, args: string[], timeoutMs?: number) => Promise<CliResult>;
 
+/**
+ * The macOS app bundle's binary only acts as the CLI when it thinks a terminal
+ * started it; launched from a Finder-started app (no TERM) it tries to open a
+ * second GUI instead and prints "The Tailscale GUI failed to start". Every probe
+ * then reads as "not running". TAILSCALE_BE_CLI=1 is Tailscale's own switch for
+ * this; other builds ignore it.
+ */
+export function cliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...base, TAILSCALE_BE_CLI: '1' };
+}
+
 export const execCli: CliRunner = (file, args, timeoutMs = TAILSCALE_CLI_TIMEOUT_MS) =>
   new Promise((resolve) => {
     execFile(
       file,
       args,
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: cliEnv() },
       (err, stdout, stderr) => {
         const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
         resolve({
