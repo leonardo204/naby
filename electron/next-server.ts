@@ -379,7 +379,31 @@ function escapeHtml(v: string): string {
   return v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-function devicePairForm(code: string, retry: boolean): string {
+type PairFormError = 'name' | 'code';
+
+/**
+ * Two shapes of one form. Opened from the QR link, the code rides a hidden field
+ * and only the name is asked. Opened on an unpaired device (R8a), the user types
+ * the short code shown on an already-paired device or in the office app.
+ */
+function devicePairForm(opts: { code?: string; error?: PairFormError }): string {
+  const typed = opts.code === undefined;
+  const err =
+    opts.error === 'name'
+      ? '<p style="color:#b00020">이름을 적어 주세요. (Enter a device name.)</p>'
+      : opts.error === 'code'
+        ? '<p style="color:#b00020">코드가 맞지 않거나 만료됐습니다. 새 코드를 만들어 다시 입력해 주세요. (Wrong or expired code.)</p>'
+        : '';
+  const intro = typed
+    ? `<h1>이 기기는 연결돼 있지 않습니다</h1>
+<p>이미 연결된 폰이나 사무실 PC의 나비에서 설정 → 원격 접속 → '기기 연결'을 누르면 8자리 코드가 나옵니다. 그 코드를 아래에 입력하세요.</p>
+<p lang="en">This device is not paired. On a paired phone or the office PC, open Settings → Remote access → Pair a device and type the 8-character code here.</p>`
+    : `<h1>이 기기를 나비에 연결합니다</h1>
+<p>나중에 기기 목록에서 알아볼 수 있게 이름을 적어 주세요.</p>`;
+  const codeField = typed
+    ? `<label for="code">연결 코드 (Pairing code)</label>
+<input id="code" name="code" maxlength="12" required autofocus autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" style="font-family:ui-monospace,monospace;letter-spacing:.1em">`
+    : `<input type="hidden" name="code" value="${escapeHtml(opts.code ?? '')}">`;
   return `<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><title>naby</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -387,13 +411,13 @@ function devicePairForm(code: string, retry: boolean): string {
 input{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin:.5rem 0 1rem;border:1px solid #bbb;border-radius:6px}
 button{font:inherit;padding:.6rem 1.2rem;border:0;border-radius:6px;background:#0053db;color:#fff}</style>
 </head><body>
-<h1>이 기기를 나비에 연결합니다</h1>
-<p>나중에 기기 목록에서 알아볼 수 있게 이름을 적어 주세요.</p>
-${retry ? '<p style="color:#b00020">이름을 적어 주세요.</p>' : ''}
+${intro}
+${err}
 <form method="post" action="${DEVICE_PAIR_PATH}">
-<input type="hidden" name="code" value="${escapeHtml(code)}">
+${typed ? '<input type="hidden" name="typed" value="1">' : ''}
+${codeField}
 <label for="name">기기 이름 (Device name)</label>
-<input id="name" name="name" maxlength="60" required autofocus placeholder="예: 집 PC, 내 폰">
+<input id="name" name="name" maxlength="60" required${typed ? '' : ' autofocus'} placeholder="예: 집 PC, 내 폰">
 <button type="submit">연결</button>
 </form>
 </body></html>
@@ -416,9 +440,9 @@ const REMOTE_DENIED_PAGE = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#222;line-height:1.6}</style>
 </head><body>
-<h1>이 기기는 연결돼 있지 않습니다</h1>
-<p>연결이 끊겼거나 30일 동안 쓰지 않았습니다. 사무실 PC의 나비 앱에서 설정 → 원격 접속 → '기기 연결'로 다시 연결해 주세요.</p>
-<p lang="en">This device is not paired (disconnected, or unused for 30 days). Pair it again from the naby app on the office PC.</p>
+<h1>나비에 들어올 수 없습니다</h1>
+<p>사무실 PC의 원격 접속이 꺼져 있거나, 이 기기가 사무실 PC와 다른 Tailscale 계정으로 로그인돼 있습니다. 같은 계정으로 로그인했는지 확인해 주세요.</p>
+<p lang="en">Remote access is off on the office PC, or this device is signed in to a different Tailscale account. Sign in with the same account.</p>
 </body></html>
 `;
 
@@ -444,10 +468,14 @@ function readSmallForm(req: IncomingMessage, limit = 4096): Promise<URLSearchPar
 /** The trusted principal header (src/runtime/remote-access.ts PRINCIPAL_HEADER).
  *  Overwritten on every request that passes, so a caller can never supply it. */
 const PRINCIPAL_HEADER = 'x-naby-principal';
+/** Which paired device (src/runtime/remote-access.ts DEVICE_HEADER). */
+const DEVICE_HEADER = 'x-naby-device';
 
 function stampPrincipal(req: IncomingMessage, verdict: GuardVerdict): void {
   delete req.headers[PRINCIPAL_HEADER];
+  delete req.headers[DEVICE_HEADER];
   if (verdict.ok) req.headers[PRINCIPAL_HEADER] = verdict.principal;
+  if (verdict.ok && verdict.principal === 'remote' && verdict.deviceId) req.headers[DEVICE_HEADER] = verdict.deviceId;
 }
 
 export async function startEmbeddedNextServer(opts: StartOptions): Promise<EmbeddedServer> {
@@ -547,6 +575,19 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
   const denyRemote = (res: ServerResponse, reason: string): void => {
     log(`[hardening] 403 remote ${reason}`);
     auditRefusal(reason);
+    // R8a: an owner's device with no (or a dead) device token gets the typed
+    // code form, so pairing needs nothing from the office PC's screen. Every
+    // other refusal (another login, remote off) gets the plain page.
+    if (reason === 'missing-token' || reason === 'bad-token') {
+      res.writeHead(403, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'referrer-policy': 'same-origin', // the form POST needs a real Origin
+        'x-frame-options': 'DENY',
+      });
+      res.end(devicePairForm({}));
+      return;
+    }
     res.writeHead(403, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
@@ -561,20 +602,33 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
     'referrer-policy': 'no-referrer',
     'x-frame-options': 'DENY',
   };
+  // The naming form posts back to us, and the guard REQUIRES a real Origin on
+  // that POST. Under `no-referrer` the Fetch spec serialises the Origin of a
+  // non-GET request as "null", so Safari's submit arrived as `Origin: null` and
+  // was refused as bad-origin. `same-origin` keeps the real Origin on our own
+  // POST and still sends nothing to any other site.
+  const formNoStore = { ...htmlNoStore, 'referrer-policy': 'same-origin' };
 
   // R9: the form POST spends the code, sets the device cookie and lands on `/`.
   const completePairing = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const form = await readSmallForm(req);
     const code = form?.get('code') ?? '';
+    const typed = form?.get('typed') === '1';
     const result = guard!.completeDevicePair(code, form?.get('name') ?? '');
     if (!result.ok) {
       if (result.reason === 'bad-name') {
-        res.writeHead(400, htmlNoStore);
-        res.end(devicePairForm(code, true));
+        res.writeHead(400, formNoStore);
+        // A typed code is not echoed back into the page; the user retypes it.
+        res.end(devicePairForm(typed ? { error: 'name' } : { code, error: 'name' }));
         return;
       }
       log(`[hardening] device pair refused (${result.reason})`);
       auditRemote({ op: 'device_pair_refused', reason: result.reason });
+      if (typed) {
+        res.writeHead(403, formNoStore);
+        res.end(devicePairForm({ error: 'code' }));
+        return;
+      }
       res.writeHead(403, htmlNoStore);
       res.end(DEVICE_PAIR_DENIED_PAGE);
       return;
@@ -616,8 +670,8 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
         void completePairing(req, res);
         return;
       }
-      res.writeHead(200, htmlNoStore);
-      res.end(devicePairForm(verdict.pairForm?.code ?? '', false));
+      res.writeHead(200, formNoStore);
+      res.end(devicePairForm({ code: verdict.pairForm?.code ?? '' }));
       return;
     }
     if (verdict.principal === 'remote' && verdict.deviceId) {

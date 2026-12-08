@@ -1384,6 +1384,8 @@ export {
 // bridge for the device list (R14). The guard itself lives in electron/.
 export {
   PRINCIPAL_HEADER,
+  DEVICE_HEADER,
+  deviceOf,
   getRemoteAccessBridge,
   installRemoteAccessBridge,
   principalOf,

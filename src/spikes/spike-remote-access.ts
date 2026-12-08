@@ -18,7 +18,9 @@ import {
   DEVICE_COOKIE,
   DEVICE_IDLE_EXPIRY_MS,
   DEVICE_PAIR_CODE_TTL_MS,
+  DEVICE_PAIR_MAX_FAILURES,
   DEVICE_PAIR_PATH,
+  normalizePairCode,
   DEVICE_PAIR_QUERY_PARAM,
   sanitizeDeviceName,
   TAILSCALE_LOGIN_HEADER,
@@ -297,6 +299,33 @@ const deviceId = paired.ok ? paired.device.id : '';
   const c3 = guard.mintDevicePairCode().code;
   const c4 = guard.mintDevicePairCode().code;
   check('a new QR retires the previous code', (() => { const a = guard.completeDevicePair(c3, 'a'); return !a.ok; })() && guard.completeDevicePair(c4, 'b').ok);
+}
+
+// -- short typed code (R8a) ------------------------------------------------------------
+{
+  check('normalize: spaces, dash, case, O->0, I/L->1', normalizePairCode(' k7qm 3xpa ') === 'K7QM3XPA' && normalizePairCode('O1IL-ABCD') === '0111ABCD');
+  check('normalize: a long QR code passes through untouched', normalizePairCode('abc_DEF-ghi123456789') === 'abc_DEF-ghi123456789');
+  const offer = guard.mintDevicePairCode();
+  check('short code is XXXX-XXXX in Crockford base32', /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(offer.shortCode), offer.shortCode);
+  const typed = guard.completeDevicePair(offer.shortCode.toLowerCase().replace('-', ' '), '집 PC');
+  check('typed short code (any spelling) pairs a device', typed.ok, typed);
+  check('spending the short code also spends the QR code', (() => { const r = guard.completeDevicePair(offer.code, 'x'); return !r.ok && r.reason === 'unknown'; })());
+  if (typed.ok) guard.revokeDevice(typed.device.id);
+
+  const o2 = guard.mintDevicePairCode();
+  const blankTyped = guard.completeDevicePair(o2.shortCode, ' ');
+  check('typed code + blank name -> bad-name, code stays live', !blankTyped.ok && blankTyped.reason === 'bad-name' && guard.completeDevicePair(o2.shortCode, 'ok').ok);
+  for (const d of guard.listDevices()) if (d.name === 'ok') guard.revokeDevice(d.id);
+
+  const o3 = guard.mintDevicePairCode();
+  for (let i = 0; i < DEVICE_PAIR_MAX_FAILURES; i++) guard.completeDevicePair('ZZZZ-ZZZZ', 'guess');
+  const afterCap = guard.completeDevicePair(o3.shortCode, 'real');
+  check(`${DEVICE_PAIR_MAX_FAILURES} wrong codes drop the live pairing (guess cap)`, !afterCap.ok && afterCap.reason === 'unknown', afterCap);
+  const o4 = guard.mintDevicePairCode();
+  for (let i = 0; i < DEVICE_PAIR_MAX_FAILURES - 1; i++) guard.completeDevicePair('ZZZZ-ZZZZ', 'guess');
+  const underCap = guard.completeDevicePair(o4.shortCode, 'real');
+  check('a fresh mint resets the count; one under the cap still pairs', underCap.ok, underCap);
+  if (underCap.ok) guard.revokeDevice(underCap.device.id);
 }
 
 // -- revoke (R14, R15) and reload (R10) -------------------------------------------------

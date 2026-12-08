@@ -113,6 +113,7 @@ type NabyRuntime = {
           listDevices(): unknown[];
           revokeDevice(id: string): boolean;
           revokeAllDevices(): number;
+          pairDevice(by: { deviceId: string }): Promise<{ url: string; shortCode: string; expiresAt: number; qrSvg: string }>;
         }
       | undefined,
   ) => void;
@@ -500,6 +501,7 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
         listDevices: () => remoteAccess.listDevices(),
         revokeDevice: (id) => remoteAccess.revokeDevice(id),
         revokeAllDevices: () => remoteAccess.revokeAllDevices(),
+        pairDevice: (by) => remoteAccess.pairDevice(by),
       }),
     )
     .catch((err) => log(`[remote-access] bridge not installed: ${String(err)}`));

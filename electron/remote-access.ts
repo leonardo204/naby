@@ -64,6 +64,9 @@ export type RemoteAccessProblem =
   | 'funnel-on'
   | 'serve-failed';
 
+/** A live pairing: the QR link and its typed short form (R8, R8a). */
+export type RemotePairOffer = { url: string; shortCode: string; expiresAt: number; qrSvg: string };
+
 export type RemoteAccessStatus = {
   enabled: boolean;
   state: 'off' | 'on' | 'error';
@@ -97,7 +100,7 @@ export type RemoteAuditEvent =
   | { op: 'serve_set'; localPort: number }
   | { op: 'serve_removed' }
   | { op: 'serve_failed'; problem: RemoteAccessProblem }
-  | { op: 'pair_issued' };
+  | { op: 'pair_issued'; byDevice?: string };
 
 export type SettingsStore = {
   getSetting(key: string): string | undefined;
@@ -122,7 +125,8 @@ export type RemoteAccessController = {
   status(): Promise<RemoteAccessStatus>;
   setEnabled(on: boolean): Promise<RemoteAccessStatus>;
   /** R8: a fresh 5-minute pairing URL and its QR (SVG). Window only. */
-  pairDevice(): Promise<{ url: string; expiresAt: number; qrSvg: string }>;
+  /** `by`: the paired device that asked (R8a), absent for the office app. */
+  pairDevice(by?: { deviceId: string }): Promise<RemotePairOffer>;
   cancelPair(): void;
   listDevices(): RemoteDeviceView[];
   revokeDevice(id: string): boolean;
@@ -148,6 +152,9 @@ type Probe = {
   at: number;
 };
 
+/** Minimum gap between reconciles kicked by a status read. */
+const STATUS_HEAL_MS = 30_000;
+
 export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessController {
   const { server, blocker, log, audit } = deps;
   const run = deps.run ?? execCli;
@@ -159,6 +166,7 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
   let probe: Probe | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   let disposed = false;
+  let lastStatusHeal = 0;
 
   // Serialise every Tailscale-touching step: a wake landing during a toggle
   // must not interleave two `serve` calls.
@@ -297,10 +305,21 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
     const self = p.self;
     const ep = self?.dnsName ? remoteEndpoint(self.dnsName) : undefined;
     const live = enabled && server.guard.remoteConfig() !== undefined;
+    // SELF-HEAL. Reconcile only runs at boot, on wake and on a switch flip, so a
+    // problem found then (Tailscale installed or logged in only afterwards) would
+    // stick while the settings screen shows every check green. While the switch is
+    // on but not serving, a status read retries the reconcile, throttled so an
+    // open settings screen cannot hammer `tailscale serve`.
+    if (enabled && !live && !disposed && Date.now() - lastStatusHeal >= STATUS_HEAL_MS) {
+      lastStatusHeal = Date.now();
+      void serial(() => reconcile('status'));
+    }
+    // A fresh diagnosis beats the stored one: the stored problem may predate the
+    // user's fix. Only a serve failure (which the probe cannot see) falls back.
     return {
       enabled,
       state: !enabled ? 'off' : live ? 'on' : 'error',
-      ...(enabled && !live ? { problem: problem ?? diagnose(p) ?? 'serve-failed' } : {}),
+      ...(enabled && !live ? { problem: diagnose(p) ?? problem ?? 'serve-failed' } : {}),
       tailscale: {
         installed: p.installed,
         running: self?.running ?? false,
@@ -381,19 +400,19 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
       await serial(() => reconcile(on ? 'enable' : 'disable'));
       return status();
     },
-    async pairDevice() {
+    async pairDevice(by) {
       await ready;
       const ep = server.guard.remoteConfig();
       const p = await probeTailscale();
       if (!enabled || !ep || !p.self?.dnsName) {
         throw new Error('remote access is not serving');
       }
-      const { code, expiresAt } = server.guard.mintDevicePairCode();
+      const { code, shortCode, expiresAt } = server.guard.mintDevicePairCode();
       const url = `${remoteEndpoint(p.self.dnsName).url}/?${DEVICE_PAIR_QUERY_PARAM}=${encodeURIComponent(code)}`;
       const qrSvg = await QRCode.toString(url, { type: 'svg', errorCorrectionLevel: 'M', margin: 1 });
-      audit({ op: 'pair_issued' });
-      log('[remote-access] device pair code issued');
-      return { url, expiresAt, qrSvg };
+      audit(by ? { op: 'pair_issued', byDevice: by.deviceId } : { op: 'pair_issued' });
+      log(`[remote-access] device pair code issued${by ? ` from device ${by.deviceId}` : ''}`);
+      return { url, shortCode, expiresAt, qrSvg };
     },
     cancelPair() {
       server.guard.cancelDevicePairCodes();

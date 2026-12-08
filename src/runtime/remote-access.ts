@@ -32,6 +32,16 @@ export function principalOf(headers: { get(name: string): string | null }): Requ
   return v === 'window' || v === 'browser' || v === 'remote' || v === 'public' ? v : undefined;
 }
 
+/** Which paired device sent a `remote` request (set by main; any incoming
+ *  value is stripped first, like the principal). */
+export const DEVICE_HEADER = 'x-naby-device';
+
+export function deviceOf(headers: { get(name: string): string | null }): string | undefined {
+  if (principalOf(headers) !== 'remote') return undefined;
+  const v = headers.get(DEVICE_HEADER);
+  return v && /^[A-Za-z0-9_-]{6,64}$/.test(v) ? v : undefined;
+}
+
 /** One paired remote device (R11). No token material. */
 export type RemoteDevice = {
   /** Opaque, random; used to disconnect. */
@@ -108,6 +118,10 @@ export interface RemoteAccessBridge {
   revokeDevice(id: string): boolean;
   /** How many were cut off. */
   revokeAllDevices(): number;
+  /** R8a: a paired remote device mints a pairing for another device, so a home
+   *  PC can be paired from a phone with nothing read off the office screen.
+   *  Rejects when remote access is not serving. */
+  pairDevice(by: { deviceId: string }): Promise<{ url: string; shortCode: string; expiresAt: number; qrSvg: string }>;
 }
 
 const BRIDGE_KEY = '__nabyRemoteAccessBridge';

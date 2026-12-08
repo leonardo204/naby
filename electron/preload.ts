@@ -445,7 +445,7 @@ const remoteAccess = {
   status: (): Promise<Result<unknown>> => ipcRenderer.invoke('remote-access:status'),
   setEnabled: (on: boolean): Promise<Result<unknown>> =>
     ipcRenderer.invoke('remote-access:set-enabled', { on }),
-  pairDevice: (): Promise<Result<{ url: string; expiresAt: number; qrSvg: string }>> =>
+  pairDevice: (): Promise<Result<{ url: string; shortCode: string; expiresAt: number; qrSvg: string }>> =>
     ipcRenderer.invoke('remote-access:pair'),
   cancelPair: (): Promise<Result<null>> => ipcRenderer.invoke('remote-access:cancel-pair'),
   revokeDevice: (id: string): Promise<Result<{ revoked: boolean }>> =>

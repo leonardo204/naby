@@ -95,6 +95,9 @@ type ProbeResult = {
   error?: string;
   location?: string;
   setCookie?: string[];
+  referrerPolicy?: string;
+  /** The page offers the typed-code form (remote-access R8a). */
+  typedForm?: boolean;
 };
 
 function probe(
@@ -110,12 +113,18 @@ function probe(
       (res) => {
         // Drain, or the socket lingers and the process will not exit cleanly —
         // which assertion (f) would then catch as a hang.
-        res.resume();
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => {
+          if (text.length < 20_000) text += c;
+        });
         res.on('end', () =>
           resolve({
+            typedForm: text.includes('name="typed"'),
             status: res.statusCode ?? null,
             location: res.headers.location,
             setCookie: res.headers['set-cookie'],
+            referrerPolicy: res.headers['referrer-policy'] as string | undefined,
           }),
         );
       },
@@ -478,6 +487,22 @@ async function run(): Promise<void> {
     );
     const deviceCookie = (post.setCookie ?? []).find((c) => c.startsWith(`${DEVICE_COOKIE}=`))?.split(';')[0];
     emit('harden', { case: 'remote-pair-post', expect: 303, ...post, setCookie: undefined, hasDeviceCookie: Boolean(deviceCookie) });
+    // R8a: an owner's unpaired device gets the typed-code form, and the short
+    // code typed into it pairs — nothing read off the office screen.
+    const unpaired = await probe(server.port, id);
+    emit('harden', { case: 'remote-typed-form', expect: 403, ...unpaired, setCookie: undefined });
+    const offer = server.guard.mintDevicePairCode();
+    const typedBody = new URLSearchParams({ typed: '1', code: offer.shortCode.toLowerCase(), name: 'spike home PC' }).toString();
+    const typedPost = await probe(
+      server.port,
+      { ...id, origin: tsOrigin, 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(Buffer.byteLength(typedBody)) },
+      DEVICE_PAIR_PATH,
+      'POST',
+      typedBody,
+    );
+    const typedCookie = (typedPost.setCookie ?? []).find((c) => c.startsWith(`${DEVICE_COOKIE}=`))?.split(';')[0];
+    emit('harden', { case: 'remote-typed-post', expect: 303, ...typedPost, setCookie: undefined, hasDeviceCookie: Boolean(typedCookie) });
+    for (const d of server.guard.listDevices()) if (d.name === 'spike home PC') server.revokeDevice(d.id);
     emit('harden', {
       case: 'remote-device-ok',
       expect: 200,

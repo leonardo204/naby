@@ -167,6 +167,27 @@ export type DeviceView = Omit<StoredDevice, 'tokenHash'> & { expiresAt: number }
 
 export type DevicePairFailure = 'unknown' | 'expired' | 'bad-name';
 
+/** Wrong codes allowed against one live pairing before it is dropped (R8a). */
+export const DEVICE_PAIR_MAX_FAILURES = 5;
+// Crockford base32: no I, L, O or U, so a code read off a phone is not misread.
+const SHORT_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+function mintShortPairCode(): string {
+  const bytes = randomBytes(8);
+  let out = '';
+  for (const b of bytes) out += SHORT_CODE_ALPHABET[b & 31];
+  return out;
+}
+
+/** A typed short code in any spelling (`k7qm 3xpa`, `K7QM-3XPA`, O for 0)
+ *  becomes its canonical 8 characters; anything else (the long QR code) passes
+ *  through untouched. */
+export function normalizePairCode(input: string): string {
+  const compact = input.replace(/[\s-]/g, '').toUpperCase();
+  if (!/^[0-9A-Z]{8}$/.test(compact)) return input;
+  return compact.replace(/O/g, '0').replace(/[IL]/g, '1');
+}
+
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
@@ -243,8 +264,10 @@ export type Guard = {
   remoteConfig(): RemoteGuardConfig | undefined;
   /** Replace the device table with what was persisted. Expired rows drop. */
   loadDevices(devices: StoredDevice[]): void;
-  /** Main process only (R8). One live code at a time: minting drops the last. */
-  mintDevicePairCode(): { code: string; expiresAt: number };
+  /** Main process only (R8). One live code at a time: minting drops the last.
+   *  `code` rides the QR link; `shortCode` (XXXX-XXXX) is the same pairing typed
+   *  by hand on a device that cannot scan, e.g. a home PC reading it off a phone. */
+  mintDevicePairCode(): { code: string; shortCode: string; expiresAt: number };
   /** Drop any unspent device pair code. */
   cancelDevicePairCodes(): void;
   /** Spend a code from the pairing form's POST and mint the device token. */
@@ -408,8 +431,18 @@ export function createGuard({
   let remote: RemoteGuardConfig | undefined;
   // sha256(device token) -> record. The id is what the UI and revoke use.
   const devices = new Map<string, StoredDevice>();
-  // sha256(device pair code) -> expiry. At most one live at a time.
+  // sha256(device pair code) -> expiry. One live pairing at a time, held under
+  // two keys: the long QR code and its short typed form. Spending either clears
+  // both.
   const devicePairCodes = new Map<string, number>();
+  // Wrong codes against the live pairing. The short code is 40 bits, so it is
+  // the attempt cap, not the entropy, that bounds guessing (R8a).
+  let devicePairFailures = 0;
+  const failDevicePair = (): void => {
+    if (devicePairCodes.size === 0) return;
+    devicePairFailures += 1;
+    if (devicePairFailures >= DEVICE_PAIR_MAX_FAILURES) devicePairCodes.clear();
+  };
 
   const deviceCookieFor = (value: string): string =>
     `${DEVICE_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${DEVICE_COOKIE_MAX_AGE_S}`;
@@ -440,8 +473,11 @@ export function createGuard({
   }
 
   function peekDevicePairCode(code: string): DevicePairFailure | undefined {
-    const expires = devicePairCodes.get(sha256(code));
-    if (expires === undefined) return 'unknown';
+    const expires = devicePairCodes.get(sha256(normalizePairCode(code)));
+    if (expires === undefined) {
+      failDevicePair();
+      return 'unknown';
+    }
     if (expires <= now()) return 'expired';
     return undefined;
   }
@@ -702,10 +738,13 @@ export function createGuard({
     },
     mintDevicePairCode() {
       devicePairCodes.clear(); // one live code: a new QR retires the old one
+      devicePairFailures = 0;
       const code = randomBytes(32).toString('base64url');
+      const short = mintShortPairCode();
       const expiresAt = now() + DEVICE_PAIR_CODE_TTL_MS;
       devicePairCodes.set(sha256(code), expiresAt);
-      return { code, expiresAt };
+      devicePairCodes.set(sha256(short), expiresAt);
+      return { code, shortCode: `${short.slice(0, 4)}-${short.slice(4)}`, expiresAt };
     },
     cancelDevicePairCodes() {
       devicePairCodes.clear();
@@ -713,13 +752,13 @@ export function createGuard({
     completeDevicePair(code, rawName) {
       const failure = peekDevicePairCode(code);
       if (failure) {
-        devicePairCodes.delete(sha256(code));
+        if (failure === 'expired') devicePairCodes.clear();
         return { ok: false, reason: failure };
       }
       const name = sanitizeDeviceName(rawName);
       // A blank name leaves the code live so the form can be resubmitted.
       if (!name) return { ok: false, reason: 'bad-name' };
-      devicePairCodes.delete(sha256(code));
+      devicePairCodes.clear(); // spent: the QR and the short form go together
       const at = now();
       const deviceToken = mintSessionToken();
       const record: StoredDevice = {

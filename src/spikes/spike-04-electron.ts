@@ -308,11 +308,29 @@ function evaluate(outcome: ChildOutcome): Check[] {
     { key: 'remote-form', expect: 200, label: 'remote pair link with owner identity → 200 naming form' },
     { key: 'remote-other-login', expect: 403, label: 'remote pair link from another tailnet login → 403' },
     { key: 'remote-pair-post', expect: 303, label: 'naming form POST → 303 with a device cookie' },
+    { key: 'remote-typed-form', expect: 403, label: 'unpaired owner device → 403 with the typed-code form (R8a)' },
+    { key: 'remote-typed-post', expect: 303, label: 'typed short code POST → 303 with a device cookie (R8a)' },
     { key: 'remote-device-ok', expect: 200, label: 'device cookie + owner identity → 200' },
     { key: 'remote-device-no-identity', expect: 403, label: 'device cookie over loopback without identity → 403 (R12)' },
     { key: 'remote-revoke', expect: 403, label: 'device cookie after revoke → 403 (R15)' },
     { key: 'remote-off', expect: 403, label: 'remote path closed → 403' },
   );
+  {
+    // A `no-referrer` form page makes Safari post `Origin: null`, which the
+    // guard refuses — the field bug that kept a phone from pairing.
+    const tf = findHarden(obs, 'remote-typed-form');
+    checks.push({
+      name: '(c2) remote — an unpaired owner device is offered the typed-code form with a same-origin referrer policy (R8a)',
+      pass: tf !== undefined && tf.typedForm === true && tf.referrerPolicy === 'same-origin',
+      evidence: tf ? `typedForm=${String(tf.typedForm)} referrer-policy=${String(tf.referrerPolicy)}` : "no probe result for 'remote-typed-form'",
+    });
+    const f = findHarden(obs, 'remote-form');
+    checks.push({
+      name: '(c2) remote — the naming form keeps a real Origin on its POST (referrer-policy is not no-referrer)',
+      pass: f !== undefined && f.referrerPolicy === 'same-origin',
+      evidence: f ? `referrer-policy=${String(f.referrerPolicy)}` : "no probe result for 'remote-form'",
+    });
+  }
   {
     const v = findHarden(obs, 'remote-revoke');
     checks.push({
