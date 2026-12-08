@@ -40,7 +40,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) lives with the type so both
 // drivers reset corroboration on exactly the same edits.
-import { sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
+import { isEmptyDraft, sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model in
 // memory-hygiene, so the SQL that raises strength and the predicate that reads it
@@ -123,6 +123,7 @@ import type {
   RecommendationCandidate,
   RecommendationCursor,
   ReflectionCursor,
+  SessionDraft,
   SessionParticipant,
   SessionParticipantAddedBy,
   SessionParticipantStatus,
@@ -396,7 +397,11 @@ function openSilently(path: string): DatabaseSyncType {
 // backfill here: filing existing facts into pages is a one-time runtime step
 // (`migrateMemoryToPages`) that records its own revisions.
 // v20 (memory-pages §9a R58): memory_embeddings — one vector per (target, model).
-export const SCHEMA_VERSION = 20;
+// v21 (device-handoff R11, DH-3): session_drafts — one unsent composer draft per
+// session (text + attached file paths + the screen that wrote it). A new table
+// (IF NOT EXISTS), purely additive, no backfill: no draft was ever persisted.
+// Session state: deleted with its session and with the project that owns it.
+export const SCHEMA_VERSION = 21;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -614,6 +619,16 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
   PRIMARY KEY (target_kind, target_id, model_id)
 );
 CREATE INDEX IF NOT EXISTS memory_embeddings_by_model ON memory_embeddings (model_id, target_kind);
+
+-- v21 (device-handoff R11). The composer draft of one session, shared by every
+-- screen. Images are never stored (R16); files are server-side paths (JSON).
+CREATE TABLE IF NOT EXISTS session_drafts (
+  session_id  TEXT PRIMARY KEY,
+  text        TEXT NOT NULL,
+  files       TEXT NOT NULL,            -- JSON string[]
+  updated_at  INTEGER NOT NULL,
+  screen      TEXT NOT NULL             -- screen key of the last writer
+);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
   name    TEXT PRIMARY KEY,
@@ -1570,6 +1585,31 @@ function parseStoredProfile(raw: string | null | undefined): ParticipantProfile 
   }
 }
 
+type SessionDraftRow = {
+  session_id: string;
+  text: string;
+  files: string;
+  updated_at: number;
+  screen: string;
+};
+
+function toSessionDraft(row: SessionDraftRow): SessionDraft {
+  let files: string[] = [];
+  try {
+    const v = JSON.parse(row.files) as unknown;
+    if (Array.isArray(v)) files = v.filter((f): f is string => typeof f === 'string');
+  } catch {
+    // An unreadable files column reads as no files rather than throwing.
+  }
+  return {
+    sessionId: row.session_id,
+    text: row.text,
+    files,
+    updatedAt: Number(row.updated_at),
+    screen: row.screen,
+  };
+}
+
 type SessionParticipantRow = {
   session_id: string;
   agent_id: string;
@@ -2088,6 +2128,8 @@ export class SqliteStore implements Store {
     // Its recommendations and their cursor are session state too (§8.13).
     this.db.prepare('DELETE FROM participant_recommendations WHERE session_id = ?').run(sessionId);
     this.db.prepare('DELETE FROM participant_recommendation_cursor WHERE session_id = ?').run(sessionId);
+    // The unsent composer draft is session state too (device-handoff R11).
+    this.db.prepare('DELETE FROM session_drafts WHERE session_id = ?').run(sessionId);
     this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
   }
 
@@ -4377,6 +4419,45 @@ export class SqliteStore implements Store {
       .run(Date.now(), sessionId, agentId);
   }
 
+  // -- session composer drafts (device-handoff R11–R17, DH-3) ---------------
+
+  getSessionDraft(sessionId: string): SessionDraft | undefined {
+    this.assertOpen();
+    const row = this.db
+      .prepare('SELECT * FROM session_drafts WHERE session_id = ?')
+      .get(sessionId) as SessionDraftRow | undefined;
+    return row ? toSessionDraft(row) : undefined;
+  }
+
+  putSessionDraft(
+    sessionId: string,
+    input: { text: string; files: string[]; screen: string },
+  ): SessionDraft | undefined {
+    this.assertOpen();
+    if (isEmptyDraft(input)) {
+      this.deleteSessionDraft(sessionId);
+      return undefined;
+    }
+    const updatedAt = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO session_drafts (session_id, text, files, updated_at, screen)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (session_id) DO UPDATE SET
+           text = excluded.text,
+           files = excluded.files,
+           updated_at = excluded.updated_at,
+           screen = excluded.screen`,
+      )
+      .run(sessionId, input.text, JSON.stringify(input.files), updatedAt, input.screen);
+    return { sessionId, text: input.text, files: [...input.files], updatedAt, screen: input.screen };
+  }
+
+  deleteSessionDraft(sessionId: string): void {
+    this.assertOpen();
+    this.db.prepare('DELETE FROM session_drafts WHERE session_id = ?').run(sessionId);
+  }
+
   // -- participant recommendations (multi-agent-chat §8.13, MAC-M6) ---------
 
   listParticipantRecommendations(
@@ -4920,6 +5001,8 @@ export class SqliteStore implements Store {
         // ...and so do its recommendations and their cursor (§8.13).
         this.db.prepare('DELETE FROM participant_recommendations WHERE session_id = ?').run(session_id);
         this.db.prepare('DELETE FROM participant_recommendation_cursor WHERE session_id = ?').run(session_id);
+        // ...and its composer draft (device-handoff R11).
+        this.db.prepare('DELETE FROM session_drafts WHERE session_id = ?').run(session_id);
       }
       // The project's OWN scope='project' memory (scopeKey = cwd) goes with it.
       // user/org memory is NOT project-owned and MUST survive — it is never

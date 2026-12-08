@@ -2,11 +2,11 @@
 id: remote-access
 title: 집과 외근지에서 사무실 PC의 나비 쓰기 (원격 접속 2단계, Tailscale)
 type: design
-version: 0.4.0
+version: 0.4.1
 status: review
 scope: 사무실 PC에서 돌고 있는 나비에 집 PC·노트북·폰의 브라우저가 Tailscale 사설망으로 들어와 하던 작업을 이어 가는 경로. 접속 경로(tailscale serve), 기기 연결과 인증, 화면 잠금·잠자기 중에도 접속을 유지하는 전원 규칙, 원격 화면에서 쓸 수 없는 기능의 처리를 다룬다. 기기 사이 데이터 동기화는 다루지 않는다.
-related: [browser-access, telegram-chat, chat-connection-status, chat-message-queue, claude-relogin-guide, session-context-management]
-updated: 2026-12-07
+related: [browser-access, device-handoff, telegram-chat, chat-connection-status, chat-message-queue, claude-relogin-guide, session-context-management]
+updated: 2026-12-08
 ---
 
 # 집과 외근지에서 사무실 PC의 나비 쓰기 (원격 접속 2단계)
@@ -21,7 +21,7 @@ PC를 끄지 않는 한 접속이 끊기지 않아야 한다. 화면 잠금은 �
 |---|---|---|
 | 1 | 같은 PC의 브라우저 | [browser-access](browser-access.md) |
 | 2 | 집·외근지에서 사무실 PC로 (Tailscale) | 이 문서 |
-| 3 | 기기 사이 이어 쓰기 다듬기 (초안·열린 탭을 화면마다 따로) | 후속 |
+| 3 | 기기 사이 이어 쓰기 다듬기 (초안·열린 탭을 화면마다 따로) | [device-handoff](device-handoff.md) |
 
 ## 1. 사용 상황
 
@@ -190,6 +190,7 @@ RA-1~RA-7을 구현했다. 실제 tailnet에서 확인하는 일(§7.1)은 남�
 
 ## 변경 이력
 
+- 0.4.1 (2026-12-08) — 3단계 문서 device-handoff를 연결했다.
 - 0.4.0 (2026-12-07) — RA-1~RA-7을 구현했다. 계획과 달라진 점은 §6.1에, 실기 확인 목록은 §7.1에 적었다.
 
 - 0.3.1 (2026-12-07) — 1단계 구현 완료를 반영했다. 폰 화면은 기존 `/m` 경로를 쓴다.

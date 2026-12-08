@@ -1550,6 +1550,26 @@ export type SessionParticipant = {
   updatedAt: number;
 };
 
+/** A composer draft kept on the server so every screen sees the same unsent
+ *  text (device-handoff R11). `files` are attachment PATHS on the server's
+ *  machine (R16: images never enter a draft). `screen` is the screen key that
+ *  wrote it last (`app` | `browser:<id>`), used only to tell a screen its own
+ *  change apart from another's (R15). */
+export type SessionDraft = {
+  sessionId: string;
+  text: string;
+  files: string[];
+  /** epoch ms of the last write. */
+  updatedAt: number;
+  screen: string;
+};
+
+/** True when a draft holds nothing worth keeping: whitespace-only text and no
+ *  files. Such a draft deletes the row instead of writing one (R12). */
+export function isEmptyDraft(input: { text: string; files: readonly string[] }): boolean {
+  return input.text.trim() === '' && input.files.length === 0;
+}
+
 /** A participant recommendation's kind (multi-agent-chat §8.13, R9.2):
  *  `existing` = a registered participant that is not in the session;
  *  `new` = a draft of a participant nobody has made yet. */
@@ -2265,6 +2285,24 @@ export interface Store {
   /** Mark the (session, agent) row `removed` (the row is kept, so the history of
    *  who was in the conversation survives). No-op when there is no row. */
   removeSessionParticipant(sessionId: string, agentId: string): void;
+
+  // -- session composer drafts (device-handoff R11–R17, DH-3) ---------------
+  //
+  // One row per session: the unsent composer text and attached file paths.
+  // Session state: deleted with the session (and the project that owns it).
+
+  /** The session's draft, or undefined when there is none. */
+  getSessionDraft(sessionId: string): SessionDraft | undefined;
+
+  /** Upsert the session's draft. A draft with empty (whitespace-only) text and
+   *  no files is not a draft: the row is DELETED and undefined is returned (R12). */
+  putSessionDraft(
+    sessionId: string,
+    input: { text: string; files: string[]; screen: string },
+  ): SessionDraft | undefined;
+
+  /** Drop the session's draft (R13: after send/enqueue). No-op when absent. */
+  deleteSessionDraft(sessionId: string): void;
 
   // -- participant recommendations (multi-agent-chat §8.13, MAC-M6) ---------
   //

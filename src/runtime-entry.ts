@@ -425,6 +425,8 @@ export type {
   AgentKind,
   AgentEscalation,
   AgentAutonomy,
+  // Composer draft per session (device-handoff R11, DH-3).
+  SessionDraft,
   // Conversation participants per session (multi-agent-chat §8.1, MAC-M1).
   SessionParticipant,
   SessionParticipantStatus,
@@ -492,6 +494,7 @@ export type {
 // caller that needs to predict whether a write will clear the evidence (the
 // review UI, a spike) must ask the same question the store asks.
 export { sameMemoryValue } from './runtime/store/store.js';
+export { isEmptyDraft } from './runtime/store/store.js';
 // P3-M10 — the browser's search rule. Exported for the same reason: a caller
 // filtering rows it already holds must fold case exactly as the store does.
 export { asciiFold, memoryMatchesSearch } from './runtime/store/store.js';

@@ -19,7 +19,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) and the search-fold rule
 // (P3-M10 §4) live with the type so both drivers answer them identically.
-import { memoryMatchesSearch, sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
+import { isEmptyDraft, memoryMatchesSearch, sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model, so
 // the two drivers cannot cap rehearsal at different numbers.
@@ -84,6 +84,7 @@ import type {
   RecommendationCursor,
   ReflectionCursor,
   ScopedMemoryQuery,
+  SessionDraft,
   SessionParticipant,
   SessionParticipantAddedBy,
   SessionParticipantStatus,
@@ -253,6 +254,8 @@ export class MemoryStore implements Store {
   /** Session participant rows (multi-agent-chat §8.1), keyed `sessionId\u0000agentId`
    *  — the composite primary key of the SQLite table. */
   private readonly sessionParticipants = new Map<string, SessionParticipant>();
+  /** Session composer drafts (device-handoff R11), keyed by session id. */
+  private readonly sessionDrafts = new Map<string, SessionDraft>();
   /** Participant recommendations (multi-agent-chat §8.13), keyed by id. */
   private readonly recommendations = new Map<string, ParticipantRecommendation>();
   /** Recommendation analysis cursors, keyed by session id. */
@@ -341,6 +344,8 @@ export class MemoryStore implements Store {
     this.forgetSessionParticipants(sessionId);
     // ...and its recommendations and their cursor (§8.13).
     this.forgetSessionRecommendations(sessionId);
+    // ...and its unsent composer draft (device-handoff R11).
+    this.sessionDrafts.delete(sessionId);
     // CASCADE EXEMPTION (phase-1_5-memory-contracts §2/§6): remove ONLY this
     // session's scope='session' memory. user/project/org rows have no session
     // owner and MUST survive a session delete.
@@ -1853,6 +1858,36 @@ export class MemoryStore implements Store {
     this.sessionParticipants.set(key, { ...row, status: 'removed', updatedAt: Date.now() });
   }
 
+  // -- session composer drafts (device-handoff R11–R17, DH-3) ---------------
+
+  getSessionDraft(sessionId: string): SessionDraft | undefined {
+    const row = this.sessionDrafts.get(sessionId);
+    return row ? { ...row, files: [...row.files] } : undefined;
+  }
+
+  putSessionDraft(
+    sessionId: string,
+    input: { text: string; files: string[]; screen: string },
+  ): SessionDraft | undefined {
+    if (isEmptyDraft(input)) {
+      this.sessionDrafts.delete(sessionId);
+      return undefined;
+    }
+    const row: SessionDraft = {
+      sessionId,
+      text: input.text,
+      files: [...input.files],
+      updatedAt: Date.now(),
+      screen: input.screen,
+    };
+    this.sessionDrafts.set(sessionId, row);
+    return { ...row, files: [...row.files] };
+  }
+
+  deleteSessionDraft(sessionId: string): void {
+    this.sessionDrafts.delete(sessionId);
+  }
+
   private forgetSessionParticipants(sessionId: string): void {
     for (const [key, row] of this.sessionParticipants) {
       if (row.sessionId === sessionId) this.sessionParticipants.delete(key);
@@ -2143,6 +2178,7 @@ export class MemoryStore implements Store {
       this.forgetObservationsFromSession(sessionId);
       this.forgetSessionParticipants(sessionId);
       this.forgetSessionRecommendations(sessionId);
+      this.sessionDrafts.delete(sessionId);
     }
     const removedMemoryIds: string[] = [];
     for (const [id, item] of this.memoryItems) {

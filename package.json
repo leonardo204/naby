@@ -37,6 +37,7 @@
     "spike:f107": "tsx src/spikes/spike-f107-f108.ts",
     "spike:f110": "npm run build:app && tsx src/spikes/spike-f110-ui.ts",
     "spike:store-projects": "tsx src/spikes/spike-store-projects.ts",
+    "spike:session-drafts": "tsx src/spikes/spike-session-drafts.ts",
     "spike:p15": "tsx src/spikes/spike-p15-memory.ts",
     "spike:golden": "tsx src/spikes/spike-p15-golden.ts",
     "spike:harness": "tsx src/spikes/spike-harness.ts",

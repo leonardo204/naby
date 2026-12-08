@@ -2,11 +2,11 @@
 id: browser-access
 title: 같은 PC의 브라우저에서 나비 쓰기 (원격 접속 1단계)
 type: design
-version: 0.3.0
+version: 0.3.1
 status: review
 scope: 나비 앱이 켜져 있는 동안 같은 PC의 웹 브라우저에서 나비 화면(세션·프로젝트·그룹·대화)을 쓰게 하는 진입 경로와 인증, 브라우저에서 쓸 수 없는 Electron 전용 기능의 처리. 다른 기기(폰·다른 PC)에서의 접속과 기기 간 동기화는 다루지 않는다.
-related: [remote-access, packaging-path-resolution, chat-connection-status, chat-message-queue, project-groups, session-context-management, telegram-chat]
-updated: 2026-12-07
+related: [remote-access, packaging-path-resolution, chat-connection-status, chat-message-queue, project-groups, session-context-management, telegram-chat, device-handoff]
+updated: 2026-12-08
 ---
 
 # 같은 PC의 브라우저에서 나비 쓰기 (원격 접속 1단계)
@@ -21,7 +21,7 @@ updated: 2026-12-07
 |---|---|---|
 | 1 | 같은 PC의 브라우저 | 이 문서 |
 | 2 | 집·외근지에서 사무실 PC로 (Tailscale, QR 기기 연결) | [remote-access](remote-access.md) |
-| 3 | 기기 사이 이어 쓰기 다듬기 (초안·열린 대화 넘기기) | 후속 |
+| 3 | 기기 사이 이어 쓰기 다듬기 (초안·열린 대화 넘기기) | [device-handoff](device-handoff.md) |
 
 클라우드 서버는 두지 않는다. 데이터는 지금처럼 PC의 `app.db` 하나에 있고, 브라우저는 같은 서버를 보는 화면이 하나 더 생기는 것뿐이다.
 
@@ -130,6 +130,7 @@ updated: 2026-12-07
 
 ## 변경 이력
 
+- 0.3.1 (2026-12-08) — 3단계 문서 device-handoff를 연결했다. R11(열린 탭 공유)은 3단계에서 화면마다 따로 두도록 바뀐다.
 - 0.3.0 (2026-12-07) — BA-1~BA-6을 구현했다. R12의 끊김 안내는 연결 상태 줄 대신 화면 위쪽 띠로, R19의 화면 상태 보고는 WebSocket 대신 `/api/screen-presence`로 바꿨다. 실기 확인(§6)은 남아 있다.
 - 0.2.1 (2026-12-07) — 2단계 문서 remote-access를 연결했다. 2단계에서 같은 Wi-Fi 접속은 뺐다.
 - 0.2.0 (2026-10-30) — 사용자 결정 반영: 포트 고정 안 함, 턴 완료 알림은 활성 화면 한 곳(둘 다 비활성이면 앱, §2.7·BA-6), 설정 진입점은 설정 → 브라우저 지원.
