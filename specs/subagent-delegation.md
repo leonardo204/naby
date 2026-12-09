@@ -1,7 +1,7 @@
 ---
 id: subagent-delegation
 type: design
-version: 0.1.7
+version: 0.1.8
 status: draft
 scope: 값싼 내장 서브에이전트(탐색 haiku·구현 sonnet)와 위임 정책으로 메인 대화 기록을 작게 유지하는 것, 서브에이전트가 실제로 쓴 모델을 보이게 하는 것, 엔진 동작을 바꾸는 환경변수를 드러내는 것
 related:
@@ -16,12 +16,12 @@ related:
   - phase-3-persona-agent
   - settings-ia-reorg
   - agy-subagent
-updated: 2026-12-03
+updated: 2026-12-09
 ---
 
 # 서브에이전트 위임과 모델 관측
 
-> **2026-10-16 참조([multi-agent-chat](multi-agent-chat.md) §2·§8.9)**: 참가자 위임은 이 문서의 위임과 **다른 계약**이다. 서브에이전트는 결론만 돌려주고 부모가 말하지만, 참가자는 채팅에 직접 답한다. 참가자 턴에는 `naby_delegate`·`Task`가 들어가지 않는다.
+> **2026-10-16 참조([multi-agent-chat](multi-agent-chat.md) §2·§8.9)**: 참가자 위임은 이 문서의 위임과 **다른 계약**이다. 서브에이전트는 결론만 돌려주고 부모가 말하지만, 참가자는 채팅에 직접 답한다. 참가자 턴에는 `naby_delegate`가 들어가지 않는다. 2026-12-09부터 참가자는 SDK 서브에이전트(`Agent`·`Task`)를 전경으로만, 발언 하나에 6개까지 쓸 수 있다(그 문서 §8.9 0.11.0).
 
 > **2026-12-03 참조([agy-subagent](agy-subagent.md))**: Antigravity CLI는 참가자 실행기로만 쓴다. 이 문서의 위임(결론만 돌려받는 서브에이전트)에 agy를 붙이는 것은 그 문서 §9의 2차 항목이다.
 

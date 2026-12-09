@@ -2,11 +2,11 @@
 id: multi-agent-chat
 title: 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자 (요구사항 검토 리포트)
 type: design
-version: 0.10.1
+version: 0.11.0
 status: review
 scope: 한 대화 세션에 나비 외의 대화형 에이전트(참가자)를 여럿 두는 기능. 나비가 기본 참가자이자 관리자다. 사용자의 질의를 나비가 확인해 참가자에게 위임하고, 위임받은 참가자가 채팅에 직접 답한다. 에이전트 간 대화는 나비와 참가자 사이로 한정한다. 참가자 명세(지식·지시·가드레일·외부 자원·스킬), 사용자 추가와 외부 정의 가져오기·변환, 다중 참가자 대화의 UI/UX와 관리를 다룬다. §1~§6은 요구사항과 결정(2026-10-16 승인), §8은 설계다. 가져오기 어댑터는 agent-import-adapters, 룩앤필은 shell-look-and-feel이 맡는다. 나비의 학습·신뢰 지표는 persona-agent와 butterfly-trust-meter가, 단일 에이전트 내보내기·가져오기 형식은 agent-export가 그대로 맡는다.
 related: [agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments, agy-subagent]
-updated: 2026-12-04
+updated: 2026-12-09
 ---
 
 # 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자
@@ -480,7 +480,12 @@ i18n: 새 문구는 `packages/shared/i18n`에 en·ko로 넣는다. 한국어는 
 ### 8.9 1차 제약 (구현이 지켜야 할 것)
 
 - 참가자가 있는 세션에서 나비의 발언은 `maxSteps=1`이다. `@`가 없는 나비 턴은 지금도 1이다(`personaDelegation`은 `routedAgent.kind==='persona'`일 때만 채워진다, `naby.ts` 약 1628행). 영향은 `@naby`로 부른 턴뿐이며, `maxSteps`를 계산한 직후(`resolveMaxSteps` 호출부, 약 1678행)에 "세션에 활성 참가자가 있으면 1로 접는다"를 둔다. 자율이 필요한 작업은 참가자 없는 세션에서 한다. 후속에서 풀 수 있다.
-- 참가자는 서브에이전트 위임을 하지 않는다. `naby_delegate`·`Task`가 참가자 턴에 들어가지 않는다.
+- 참가자는 나비의 위임 도구(`naby_delegate`)를 쓰지 않는다. **SDK 서브에이전트(`Agent`·`Task`)는 쓸 수 있다**(2026-12-09 사용자 결정). 참가자가 자기 일을 여러 갈래로 나눠 병렬로 돌리게 하려는 것이다. 규칙은 이렇다.
+  - 서브에이전트가 부르는 도구도 그 참가자의 게이트를 거친다. 권한 등급, 사용자 규칙, 계획 모드, 승인 카드가 그대로 적용된다. `Agent` 자체는 `read` 등급이다.
+  - 백그라운드 실행(`run_in_background`)은 거부한다. 참가자의 발언이 끝나야 라운드가 이어지는데, 백그라운드 서브에이전트는 발언보다 오래 살아 결과를 받을 곳이 없다. 거부 문구는 대안을 알려 준다. 한 메시지에 `Agent`를 여러 번 부르면 병렬로 돌고, 모두 발언이 끝나기 전에 돌아온다.
+  - 발언 하나에 최대 6개(`PARTICIPANT_MAX_SUBAGENTS`)까지 띄운다. 게이트에 들어오는 순서대로 세므로 한 번에 여러 개를 불러도 넘지 못한다.
+  - Agent SDK로 도는 발언(dev-claude)에서만 쓴다. agy 실행기와 AI-SDK 엔진의 참가자는 지금처럼 서브에이전트가 없다. 시스템 프롬프트의 안내 문단도 dev-claude 발언에만 붙인다.
+  - 게이트가 거부한 백그라운드 호출은 채팅에 "백그라운드 작업 · 상태가 기록되지 않았습니다"로 보이지 않는다. 실행된 적이 없으므로 일반 도구 호출(거부됨)로 보인다.
 - 참가자 발언 중 도구 승인은 사용자에게 간다(나비가 아니다). 승인 카드에 발언자 이름을 붙인다.
 - 참가자의 `model`이 세션 엔진이 모르는 값이면 세션 모델로 대체하고 활동 로그에 남긴다.
 
@@ -796,6 +801,7 @@ CREATE TABLE participant_recommendation_cursor (
 
 ## 변경 이력
 
+- 0.11.0 (2026-12-09) — 사용자 결정: 참가자도 SDK 서브에이전트(`Agent`·`Task`)를 써서 일을 병렬로 나눌 수 있다(§8.9). 서브에이전트의 도구 호출은 참가자의 게이트를 거치고, 백그라운드 실행은 거부하며, 발언 하나에 6개까지다. `naby_delegate`는 계속 나비만 쓴다.
 - 0.10.1 (2026-12-04) — 사용자 보고 반영. 고정 참가자는 기존 세션을 열 때도 들어온다(R12.2, 그 세션에서 뺀 참가자는 제외). 기존 세션을 여는 탭에서 고정 미리 보기가 잠깐 보였다 바뀌던 것을 고쳤다(R12.3). 참가자 추천 초안은 앱 언어로 쓴다(R9.8).
 - 0.10.0 (2026-12-04) — 사용자 결정: 고정 참가자(§8.16, R12.1~R12.4). 새 대화마다 자동으로 들어오는 참가자를 `+` 메뉴와 설정 카드의 핀으로 정하고, 두 곳은 설정 키 `participants.pinned` 하나를 함께 쓴다. 머리말 버전이 0.8.3에 멈춰 있던 것을 이번에 맞췄다.
 - 0.9.0 (2026-11-26) — 사용자 결정: 턴 상한을 두지 않고, 넘긴 작업은 이어서 실행한다. 반복인지는 나비가 판단한다. 마무리 발언·제안 상한 안내 발언의 줄 맨 앞 `@참가자`도 차례를 연다(R3.11 개정). 반복 판정과 비상 한도 60의 자동 중지를 없애고, 판정은 나비가 읽는 알림으로 바꾼다(R11.4 개정, `roundLoopHintBlock`, 로그 `round_loop_hint`). 상태기계 오류 방지는 발언 없이 40번 전이하면 끝내는 것만 남는다. 계기: 18:02 라운드에서 확인 단계가 "끝"을 고른 뒤, 나비가 마무리 발언 안에서 재검증을 하고 `@aside`에게 페이지 수정을 넘겼지만 전달되지 않았다.
