@@ -223,8 +223,14 @@ export const MMR_SIM_THRESHOLD = 0.6;
  * contains.
  */
 export function memorySimilarity(a: MemoryItem, b: MemoryItem): number {
-  const left = new Set(tokenizeForRelevance(`${a.key} ${a.value}`));
-  const right = new Set(tokenizeForRelevance(`${b.key} ${b.value}`));
+  return jaccard(memoryTokenSet(a), memoryTokenSet(b));
+}
+
+function memoryTokenSet(m: MemoryItem): Set<string> {
+  return new Set(tokenizeForRelevance(`${m.key} ${m.value}`));
+}
+
+function jaccard(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
   if (left.size === 0 || right.size === 0) return 0;
   let shared = 0;
   for (const token of left) if (right.has(token)) shared += 1;
@@ -389,10 +395,45 @@ export function deferNearDuplicates(
   if (ranked.length < 2) return [...ranked];
   const kept: MemoryItem[] = [];
   const deferred: MemoryItem[] = [];
+  // Runs on every turn over every candidate, on the Electron main thread.
+  // Comparing each item with every kept one and tokenizing both sides each time
+  // was O(n^2) tokenizations: about 5.5 s per turn with ~2,000 memories, shown
+  // as a frozen window. Same answer, cheaper: tokenize each item ONCE, and only
+  // compare against kept items that share at least one token (Jaccard is 0
+  // otherwise, never above a positive threshold), found through a token index.
+  const keptSizes: number[] = [];
+  const byToken = new Map<string, number[]>();
   for (const item of ranked) {
-    const duplicate = kept.some((chosen) => memorySimilarity(chosen, item) > threshold);
-    if (duplicate) deferred.push(item);
-    else kept.push(item);
+    const tokens = memoryTokenSet(item);
+    let duplicate = false;
+    if (tokens.size > 0) {
+      // Shared-token counts straight from the index: one pass over the postings
+      // instead of a set intersection per kept item.
+      const shared = new Map<number, number>();
+      for (const token of tokens) {
+        const owners = byToken.get(token);
+        if (!owners) continue;
+        for (const k of owners) shared.set(k, (shared.get(k) ?? 0) + 1);
+      }
+      for (const [k, n] of shared) {
+        if (n / (keptSizes[k]! + tokens.size - n) > threshold) {
+          duplicate = true;
+          break;
+        }
+      }
+    }
+    if (duplicate) {
+      deferred.push(item);
+      continue;
+    }
+    const k = kept.length;
+    kept.push(item);
+    keptSizes.push(tokens.size);
+    for (const token of tokens) {
+      const owners = byToken.get(token);
+      if (owners) owners.push(k);
+      else byToken.set(token, [k]);
+    }
   }
   // The deferred keep their relative order: among echoes, the better-ranked one
   // is still the better one.

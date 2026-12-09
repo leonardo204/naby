@@ -1080,6 +1080,35 @@ function checkMmr(): void {
     `order = ${ordered.map((i) => i.id).join(' > ')}`,
   );
 
+  // It runs every turn on the Electron main thread. Comparing every pair and
+  // re-tokenizing both sides took ~5.5 s per turn at ~2,000 memories (a frozen
+  // window); it must agree with the pairwise definition AND stay fast.
+  {
+    const words = Array.from({ length: 2_000 }, (_, i) => `w${i.toString(36)}x`);
+    const many: MemoryItem[] = Array.from({ length: 3_000 }, (_, i) => ({
+      ...aged(0),
+      id: `bulk-${i}`,
+      key: `fact-${i % 700}`,
+      value: Array.from({ length: 60 }, (_, j) => words[(i * 7 + j * (1 + (i % 5))) % words.length]).join(' '),
+    }));
+    const pairwise = (ranked: MemoryItem[]): string => {
+      const kept: MemoryItem[] = [];
+      const deferred: MemoryItem[] = [];
+      for (const item of ranked)
+        (kept.some((c) => memorySimilarity(c, item) > MMR_SIM_THRESHOLD) ? deferred : kept).push(item);
+      return [...kept, ...deferred].map((m) => m.id).join(',');
+    };
+    const sample = many.slice(0, 600);
+    const t0 = performance.now();
+    const bulk = deferNearDuplicates(many);
+    const ms = performance.now() - t0;
+    record(
+      '(n2b) the near-duplicate pass agrees with the pairwise definition and handles 3,000 memories in under 1 s',
+      deferNearDuplicates(sample).map((m) => m.id).join(',') === pairwise(sample) && bulk.length === many.length && ms < 1_000,
+      `3000 items in ${ms.toFixed(0)} ms, ${bulk.findIndex((m, i) => m !== many[i])} kept before the first deferral`,
+    );
+  }
+
   // With room to spare it still gets in — that is what "deferred, never dropped"
   // has to mean at the budget, not just in the queue.
   const roomy = selectMemoryForInjection([first, nearDuplicate, different], 2_000, undefined, NOW);
