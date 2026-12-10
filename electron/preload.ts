@@ -424,6 +424,48 @@ const appMenu = {
 };
 
 /**
+ * Voice input (specs/speech-input.md §3.4). The renderer captures and resamples
+ * the microphone itself; this bridge carries PCM to main and text back.
+ *
+ * `feed` is fire-and-forget (`send`, not `invoke`): twelve 80 ms blocks a second
+ * would otherwise each wait on a round trip. Main checks the frame, the stream's
+ * owner and the block size; a bad call is dropped, not answered.
+ *
+ * Events are one channel with a `kind`: `status` (model download progress, to
+ * every window), `text` and `error` (to the window that opened the stream).
+ */
+const speech = {
+  status: (): Promise<Result<unknown>> => ipcRenderer.invoke('speech:status'),
+  /** macOS: raises the TCC prompt if never answered. Resolves `{mic}`. */
+  ensureMic: (): Promise<Result<{ mic: string }>> => ipcRenderer.invoke('speech:ensure-mic'),
+  /** Load the engine ahead of the first recording (pointer reached the mic). */
+  prewarm: (): Promise<Result<null>> => ipcRenderer.invoke('speech:prewarm'),
+  download: (): Promise<Result<unknown>> => ipcRenderer.invoke('speech:download'),
+  cancelDownload: (): Promise<Result<null>> => ipcRenderer.invoke('speech:cancel-download'),
+  deleteModel: (): Promise<Result<unknown>> => ipcRenderer.invoke('speech:delete-model'),
+  start: (opts?: { language?: string; vocabulary?: string[] }): Promise<Result<{ id: string }>> =>
+    ipcRenderer.invoke('speech:start', opts ?? {}),
+  feed: (id: string, pcm: Float32Array): void => {
+    ipcRenderer.send('speech:feed', { id, pcm });
+  },
+  finish: (id: string): Promise<Result<{ text: string }>> => ipcRenderer.invoke('speech:finish', { id }),
+  cancel: (id: string): Promise<Result<null>> => ipcRenderer.invoke('speech:cancel', { id }),
+  onEvent: (fn: (event: unknown) => void): (() => void) => {
+    const wrapped = (_e: unknown, payload: unknown): void => {
+      fn(payload);
+    };
+    ipcRenderer.on('speech:event', wrapped);
+    // Tell main THIS frame listens: events go only to frames that asked, never
+    // to a same-origin frame without this preload (which logs an ipcNative error
+    // per message — twelve a second while recording).
+    ipcRenderer.send('speech:subscribe');
+    return () => {
+      ipcRenderer.off('speech:event', wrapped);
+    };
+  },
+};
+
+/**
  * browser-access R1/R8: open this machine's browser on naby, cut every browser
  * off, and count them. The one-time code never reaches this side — main opens
  * the URL itself.
@@ -492,6 +534,8 @@ contextBridge.exposeInMainWorld('naby', {
   browserAccess,
   /** Settings → Remote access (Tailscale): switch, devices, pairing. */
   remoteAccess,
+  /** Voice input: model download, microphone permission, PCM in, text out. */
+  speech,
   /** Resolve a File dropped from the OS (Finder/Explorer) to its absolute path.
    *  `File.path` was removed in Electron 32, so this is the only supported way to
    *  recover the on-disk path of a dragged file — used to insert an absolute path

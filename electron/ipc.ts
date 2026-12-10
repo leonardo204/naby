@@ -58,6 +58,7 @@ import {
 } from './notifications.js';
 import type { ProviderDescription, ProviderProfile } from '../dist/naby-runtime.mjs';
 import { isChatgptOauthEnabled } from '../src/providers/chatgpt-oauth.js';
+import type { SpeechController } from './speech.js';
 
 /**
  * The DEV-ONLY Electron ChatGPT-OAuth module (electron/chatgpt-oauth.ts),
@@ -265,12 +266,34 @@ export const CHANNELS = [
   'remote-access:revoke-device',
   'remote-access:revoke-all',
   'remote-access:set-open-at-login',
+
+  // VOICE INPUT (specs/speech-input.md §3.4, §7). Model status and download, the
+  // macOS microphone prompt, and the stream lifecycle. PCM itself does not ride an
+  // invoke channel: it is fire-and-forget on SPEECH_FEED (below), 12 messages a
+  // second, and text comes back on SPEECH_EVENT to the webContents that opened
+  // the stream.
+  'speech:status',
+  'speech:ensure-mic',
+  'speech:prewarm',
+  'speech:download',
+  'speech:cancel-download',
+  'speech:delete-model',
+  'speech:start',
+  'speech:finish',
+  'speech:cancel',
 ] as const;
 
 export type Channel = (typeof CHANNELS)[number];
 
 /** The M→R push channel of contract §1.3. Not an `ipcMain.handle` channel. */
 export const UPDATE_STATUS_EVENT = 'update:status';
+
+/** R→M PCM chunks for an open speech stream (`ipcRenderer.send`, no reply). */
+export const SPEECH_FEED = 'speech:feed';
+/** M→R speech status, live text and stream errors. */
+export const SPEECH_EVENT = 'speech:event';
+/** R→M "this frame listens to SPEECH_EVENT" (`ipcRenderer.send`, no reply). */
+export const SPEECH_SUBSCRIBE = 'speech:subscribe';
 
 export type IpcDeps = {
   vault: CredentialVault;
@@ -314,6 +337,8 @@ export type IpcDeps = {
   browserAccess?: BrowserAccessControl;
   /** remote-access. Optional for harnesses; channels then fail cleanly. */
   remoteAccess?: RemoteAccessController;
+  /** Voice input. Optional for harnesses; channels then fail cleanly. */
+  speech?: SpeechController;
   log?: (msg: string) => void;
 };
 
@@ -832,10 +857,84 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
     }
   });
 
+  // -- voice input ---------------------------------------------------------
+  //
+  // The stream OWNER is the calling webContents' id, taken from the event and
+  // never from the payload: a frame can feed, finish or cancel only the streams
+  // it opened. When that webContents goes away, its streams are cancelled.
+  {
+    const sp = deps.speech;
+    const unavailable = () => fail('INTERNAL', 'voice input is not available');
+    handle('speech:status', () => (sp ? ok(sp.status()) : unavailable()));
+    handle('speech:ensure-mic', async () => (sp ? ok({ mic: await sp.ensureMicPermission() }) : unavailable()));
+    handle('speech:prewarm', () => {
+      sp?.prewarm();
+      return ok(null);
+    });
+    handle('speech:download', () => {
+      if (!sp) return unavailable();
+      sp.startDownload();
+      return ok(sp.status());
+    });
+    handle('speech:cancel-download', () => {
+      sp?.cancelDownload();
+      return ok(null);
+    });
+    handle('speech:delete-model', () => {
+      if (!sp) return unavailable();
+      sp.deleteModel();
+      return ok(sp.status());
+    });
+    const watched = new Set<number>();
+    handle('speech:start', async (payload, event) => {
+      if (!sp) return unavailable();
+      const { language, vocabulary } = asObject(payload);
+      const owner = event.sender.id;
+      if (!watched.has(owner)) {
+        watched.add(owner);
+        event.sender.once('destroyed', () => {
+          watched.delete(owner);
+          sp.releaseOwner(owner);
+        });
+      }
+      const id = await sp.start(owner, {
+        language: typeof language === 'string' ? language : undefined,
+        vocabulary: Array.isArray(vocabulary) ? vocabulary.filter((v): v is string => typeof v === 'string').slice(0, 200) : undefined,
+      });
+      return ok({ id });
+    });
+    handle('speech:finish', async (payload, event) => {
+      if (!sp) return unavailable();
+      const { id } = asObject(payload);
+      if (typeof id !== 'string') return fail('INTERNAL', 'id is required');
+      return ok({ text: await sp.finish(event.sender.id, id) });
+    });
+    handle('speech:cancel', (payload, event) => {
+      const { id } = asObject(payload);
+      if (typeof id === 'string') sp?.cancel(event.sender.id, id);
+      return ok(null);
+    });
+    ipcMain.on(SPEECH_SUBSCRIBE, (event) => {
+      if (!sp || !isAllowedFrame(event as unknown as IpcMainInvokeEvent, deps.allowedOrigin)) return;
+      if (event.senderFrame) sp.subscribe(event.sender.id, event.senderFrame);
+    });
+    ipcMain.on(SPEECH_FEED, (event, payload: unknown) => {
+      if (!sp || !isAllowedFrame(event as unknown as IpcMainInvokeEvent, deps.allowedOrigin)) return;
+      const { id, pcm } = asObject(payload);
+      if (typeof id !== 'string' || !(pcm instanceof Float32Array)) return;
+      // One 80 ms block is 1,280 samples. Anything far larger is not a capture
+      // block; refuse it rather than hand the engine minutes of audio at once.
+      if (pcm.length === 0 || pcm.length > 16_000) return;
+      sp.feed(event.sender.id, id, pcm);
+    });
+  }
+
   return () => {
     unsubscribe?.();
     for (const channel of CHANNELS) ipcMain.removeHandler(channel);
     disposeClipboardFiles();
+    ipcMain.removeAllListeners(SPEECH_FEED);
+    ipcMain.removeAllListeners(SPEECH_SUBSCRIBE);
   };
 }
 

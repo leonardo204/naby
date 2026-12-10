@@ -22,6 +22,7 @@ import type {
   ModelSelection,
   RollingSummary,
   RuntimeImage,
+  SpeechInputMeta,
   SubagentSpec,
   ToolOutput,
   ToolSchema,
@@ -90,6 +91,10 @@ export type RunTurnOptions = {
    *  row is stored with this on it, so no learner reads it as the user's words
    *  and the transcript can label it. Absent = an ordinary turn. */
   crossSession?: CrossSessionMeta;
+  /** A DICTATED message (specs/speech-input.md §6): stored on the plain user row
+   *  so the transcript can show "corrected · show original" after a reload.
+   *  Ignored on routing / cross-session / harness rows, which the user did not say. */
+  speech?: SpeechInputMeta;
   /** The HARNESS wrote this turn's prompt (memory-auto-apply R2) — an autonomy
    *  continuation, a scheduled task, a job report, a kickoff. The user row is
    *  stored with it, so no learner reads it as the user's words. Absent = the
@@ -386,7 +391,11 @@ export async function runTurn(opts: RunTurnOptions): Promise<EngineEvent[]> {
   } else {
     // What the user TYPED is what the transcript keeps; an expanded `/command`
     // body rides this one turn only (see `storedUserText`).
-    store.appendMessage(sessionId, { role: 'user', content: opts.storedUserText ?? userText });
+    store.appendMessage(sessionId, {
+      role: 'user',
+      content: opts.storedUserText ?? userText,
+      ...(opts.speech ? { speech: opts.speech } : {}),
+    });
   }
 
   // -- MEMORY INJECTION (Phase 1.5, P15-02) ---------------------------------

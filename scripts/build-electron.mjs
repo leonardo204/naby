@@ -172,6 +172,22 @@ await Promise.all([
     entryPoints: [resolve(root, 'electron/chatgpt-oauth.ts')],
     outfile: resolve(outdir, 'chatgpt-oauth.mjs'),
   }),
+  // Voice input (specs/speech-input.md §3.4): the utilityProcess that owns the
+  // native STT engine. `transcribe-cpp` is EXTERNAL — it is FFI over shared
+  // libraries resolved relative to its own package (@transcribe-cpp/<platform>),
+  // so inlining it would sever that resolution. It ships unbundled from
+  // node_modules (electron-builder.yml `files` + `asarUnpack`).
+  build({
+    ...esm,
+    entryPoints: [resolve(root, 'electron/spike-speech-entry.ts')],
+    outfile: resolve(outdir, 'spike-speech-entry.mjs'),
+  }),
+  build({
+    ...esm,
+    entryPoints: [resolve(root, 'electron/speech-worker.ts')],
+    outfile: resolve(outdir, 'speech-worker.mjs'),
+    external: [...shared.external, 'transcribe-cpp'],
+  }),
   build({
     ...shared,
     entryPoints: [resolve(root, 'electron/preload.ts')],
@@ -181,5 +197,5 @@ await Promise.all([
 ]);
 
 console.log(
-  'electron: dist/electron/{main.mjs, spike-entry.mjs, spike-f104-entry.mjs, spike-f110-entry.mjs, spike-window-entry.mjs, spike-power-entry.mjs, updater-probe.mjs, chatgpt-oauth.mjs, preload.cjs}',
+  'electron: dist/electron/{main.mjs, spike-entry.mjs, spike-f104-entry.mjs, spike-f110-entry.mjs, spike-window-entry.mjs, spike-power-entry.mjs, updater-probe.mjs, chatgpt-oauth.mjs, speech-worker.mjs, spike-speech-entry.mjs, preload.cjs}',
 );

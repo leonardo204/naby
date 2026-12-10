@@ -2,11 +2,11 @@
 id: chat-file-attachments
 title: 입력창 파일 첨부 — 칩으로 보이고 경로로 넘긴다
 type: design
-version: 0.2.3
+version: 0.2.4
 status: implemented
 scope: Finder·탐색기에서 복사하거나 끌어 온 파일, 첨부 버튼으로 고른 파일을 입력창이 받는 방식. 이미지는 지금처럼 인라인으로 첨부하고, 나머지 파일과 폴더는 칩으로 보여 준 뒤 에이전트에는 절대 경로로 넘긴다. 첨부한 경로의 읽기 허용, 임시 폴더 파일 복사, 대화 기록 표시를 다룬다. ai-sdk 엔진의 PDF·Office 내용 추출은 2차로 미룬다.
-related: [chat-message-queue, cross-project-context, multi-agent-chat, agy-subagent]
-updated: 2026-12-03
+related: [chat-message-queue, cross-project-context, multi-agent-chat, agy-subagent, speech-input]
+updated: 2026-12-10
 ---
 
 # 입력창 파일 첨부 — 칩으로 보이고 경로로 넘긴다

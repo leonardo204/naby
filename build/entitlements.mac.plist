@@ -14,6 +14,13 @@
                                      allow-jit alone is not sufficient for
                                      Electron.
 
+    device.audio-input               Voice input (specs/speech-input.md §7).
+                                     Under the hardened runtime a signed app
+                                     without it gets NO microphone prompt and NO
+                                     audio — getUserMedia fails, or worse, yields
+                                     silence. Paired with NSMicrophoneUsageDescription
+                                     in electron-builder.yml (mac.extendInfo).
+
   DELIBERATELY ABSENT — do not add without a specific reason:
 
     com.apple.security.cs.disable-library-validation
@@ -34,6 +41,8 @@
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.device.audio-input</key>
 	<true/>
 </dict>
 </plist>

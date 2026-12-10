@@ -129,6 +129,17 @@ files:
   - dist/naby-runtime.mjs
   - package.json
   - '!node_modules/**'
+  # Voice input (specs/speech-input.md §3.1): the speech worker imports
+  # `transcribe-cpp` unbundled (FFI over shared libraries it resolves relative to
+  # its own package), so these three come back in after the exclusion above.
+  # koffi keeps its native binary in a per-platform package (@koromix/koffi-*),
+  # not in koffi itself — without it the FFI cannot load and voice input fails
+  # only in the installed app. Only the platform npm installed on the build
+  # machine is present, so nothing else needs trimming.
+  - node_modules/transcribe-cpp/**
+  - node_modules/koffi/**
+  - node_modules/@koromix/**
+  - node_modules/@transcribe-cpp/**
   # The shell (our OpenCockpit fork) ships as the Next app dir. It keeps its own
   # node_modules because Next is resolved out of the shell's tree at runtime.
   #
@@ -231,6 +242,11 @@ files:
 # failure. That is a live upstream bug in node-pty; the same footgun applies to
 # any path arithmetic we write ourselves.
 asarUnpack:
+  # Voice input: real binaries (koffi's .node, libtranscribe + ggml) must be on
+  # disk to be dlopen'ed. See specs/speech-input.md §7.
+  - 'node_modules/koffi/**'
+  - 'node_modules/@koromix/**'
+  - 'node_modules/@transcribe-cpp/**'
   - '**/node_modules/sharp/**'
   - '**/node_modules/@img/**'
   - '**/node_modules/@next/swc-*/**'
@@ -268,6 +284,11 @@ mac:
   # is a machine/CI credential reference, not a source-controlled fact. What IS
   # source-controlled is the requirement that auto-discovery stays OFF — see
   # scripts/build-dist.mjs, which enforces it before electron-builder starts.
+  # Voice input (specs/speech-input.md §7). The text macOS shows in the
+  # microphone prompt; without it the TCC prompt never appears and the
+  # entitlement in build/entitlements.mac.plist has nothing to attach to.
+  extendInfo:
+    NSMicrophoneUsageDescription: Naby uses the microphone only while you are recording voice input. Speech is transcribed on this computer and is not sent anywhere.
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist

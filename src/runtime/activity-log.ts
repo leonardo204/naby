@@ -111,6 +111,10 @@ export type ActivityKind =
   // without this line it would be money spent where nobody can count it. The
   // record carries the model and the tokens for exactly that reason.
   | 'voice_rewrite'
+  // THE SPEECH CORRECTION CALL (specs/speech-input.md §6). One Haiku call per
+  // dictated message, outside the transcript and the usage table for the same
+  // reason as the rewrite above; this row carries its model, tokens and outcome.
+  | 'speech_correction'
   // -- tools and decisions --------------------------------------------------
   | 'tool_call'
   | 'tool_result'

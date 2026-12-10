@@ -1,7 +1,7 @@
 ---
 id: naby-voice-layer
 type: design
-version: 0.4.1
+version: 0.4.2
 status: active
 scope: 나비 레이어 — 모델 응답을 사용자에게 내보내기 전에 나비가 한 번 더 가공하는 층
 related:
@@ -15,7 +15,8 @@ related:
   - naby-activity-log
   - settings-ia-reorg
   - telegram-chat
-updated: 2026-12-03
+  - speech-input
+updated: 2026-12-10
 ---
 
 # 나비 레이어 (P3-M14)

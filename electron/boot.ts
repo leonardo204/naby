@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CredentialVault, type SafeStorageLike } from './credentials.js';
 import { mintSessionToken, TOKEN_QUERY_PARAM } from './hardening.js';
 import { registerIpcHandlers, type BrowserAccessControl } from './ipc.js';
+import { SpeechController } from './speech.js';
 import { startEmbeddedNextServer, type EmbeddedServer } from './next-server.js';
 import { installReloadGuard } from './reload-guard.js';
 import { ProviderProfileStore } from './providers.js';
@@ -506,6 +507,11 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
     )
     .catch((err) => log(`[remote-access] bridge not installed: ${String(err)}`));
 
+  // Voice input (specs/speech-input.md §3.4). Events go to the frames that
+  // subscribed (SpeechController.sendToSubscribers): status to all of them,
+  // text and errors to the frames of the webContents that opened the stream.
+  const speech = new SpeechController({ log });
+
   const disposeIpc = registerIpcHandlers({
     vault,
     profiles,
@@ -519,6 +525,7 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
     loadChatgptOauth,
     browserAccess,
     remoteAccess,
+    speech,
     log,
   });
 
@@ -530,6 +537,7 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
       // webContents that is already on its way out.
       updater.dispose();
       disposeIpc();
+      speech.dispose();
       // Before the server closes: this releases the power-save blocker, and a
       // blocker still held while the process winds down would keep the machine
       // awake with nothing left listening.

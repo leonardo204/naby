@@ -122,7 +122,10 @@
     "spike:compaction": "tsx src/spikes/spike-compaction.ts",
     "spike:model-router": "tsx src/spikes/spike-model-router.ts",
     "spike:subagent-model-event": "tsx src/spikes/spike-subagent-model-event.ts",
-    "spike:subagent-model": "tsx src/spikes/spike-subagent-model.ts"
+    "spike:subagent-model": "tsx src/spikes/spike-subagent-model.ts",
+    "spike:speech": "tsx src/spikes/spike-speech.ts",
+    "spike:speech-correction": "tsx src/spikes/spike-speech-correction.ts",
+    "spike:speech-electron": "npm run build:electron && tsx src/spikes/spike-speech-electron.ts"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "5.0.24",
@@ -134,6 +137,7 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.322",
     "ai": "7.0.31",
     "qrcode": "^1.5.4",
+    "transcribe-cpp": "0.6.0",
     "webreel": "^0.1.4",
     "zod": "^4.0.0"
   },

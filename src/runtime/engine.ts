@@ -234,6 +234,13 @@ export type MessageRoutingBlocked =
       name?: string;
     };
 
+/** How a dictated message was corrected before it was sent (specs/speech-input.md §5.7). */
+export type SpeechInputMeta = {
+  /** The recogniser's text, before correction. */
+  raw: string;
+  status: 'applied' | 'unchanged' | 'fallback' | 'skipped';
+};
+
 export type RuntimeMessage =
   | {
       role: 'user' | 'assistant';
@@ -263,6 +270,12 @@ export type RuntimeMessage =
        *  rows only. Like `routing`, a row carrying it was NOT typed by the user
        *  (`isUserAuthored` is false). Inert JSON in the payload — no migration. */
       crossSession?: CrossSessionMeta;
+      /** A DICTATED user row (specs/speech-input.md §6): `content` is the
+       *  Haiku-corrected text the model received, `raw` is what the recogniser
+       *  wrote. USER rows only. Unlike `routing`/`harness` the row IS the user's
+       *  own words (`isUserAuthored` stays true) — learners read the corrected
+       *  `content`, never `raw`. Inert JSON in the payload — no migration. */
+      speech?: SpeechInputMeta;
       /** A user row the HARNESS wrote to drive a turn (memory-auto-apply R2): the
        *  autonomy loop's continuation prompt, a scheduled task, a background-job
        *  report, a fast-growth kickoff. Like `routing`, a row carrying it was NOT

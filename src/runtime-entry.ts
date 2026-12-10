@@ -43,6 +43,7 @@ export type {
   ToolSchema,
   TurnStats,
   HarnessUserOrigin,
+  SpeechInputMeta,
   Usage,
   VoicePort,
   VoiceRenderRequest,
@@ -1889,6 +1890,27 @@ export {
   type VoiceRewriteMode,
   type VoiceVerifyOptions,
 } from './runtime/voice.js';
+
+// The PURE half of specs/speech-input.md §5: the correction prompt, its parse,
+// the verdict on whether a correction may replace what was dictated, and the
+// glossary. The shell owns the Haiku call (lib/speechCorrection.ts).
+export {
+  buildSpeechCorrectionPrompt,
+  correctionStatus,
+  mergeGlossary,
+  parseGlossary,
+  parseSpeechCorrection,
+  verifySpeechCorrection,
+  SPEECH_CONTEXT_CHARS,
+  SPEECH_CONTEXT_TURNS,
+  SPEECH_CORRECTION_MODEL,
+  SPEECH_CORRECTION_SDK_MODEL,
+  SPEECH_CORRECTION_TIMEOUT_MS,
+  type GlossaryEntry,
+  type RecentTurn,
+  type SpeechCorrectionStatus,
+  type SpeechVerdict,
+} from './runtime/speech-correction.js';
 
 // -- memory work queue (specs/memory-worker.md) ------------------------------
 // The pure rules of the memory process's queue: coalescing by kind, one job at
