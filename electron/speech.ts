@@ -32,6 +32,7 @@ import {
   speechModelStatus,
   type SpeechModelStatus,
 } from '../src/speech/model.js';
+import type { SpeechHost } from '../src/speech/host.js';
 
 /** Kill the worker after this long with no stream open. */
 const IDLE_KILL_MS = 5 * 60_000;
@@ -57,23 +58,23 @@ export type SpeechEvent =
   | { kind: 'error'; id: string; reason: string; message: string };
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
-type StreamRec = { owner: number; opened?: Pending; finished?: Pending };
+type StreamRec = { owner: string; opened?: Pending; finished?: Pending };
 
 /** A frame whose preload listens for speech events, and the webContents it is in. */
-export type SpeechSubscriber = { owner: number; frame: WebFrameMain };
+export type SpeechSubscriber = { owner: string; frame: WebFrameMain };
 
 export type SpeechControllerDeps = {
   /**
    * Deliver an event to the subscribed frames of one webContents (by id), or of
    * every webContents when `owner` is undefined. Defaults to `sendToSubscribers`.
    */
-  emit?: (event: SpeechEvent, owner?: number) => void;
+  emit?: (event: SpeechEvent, owner?: string) => void;
   log?: (msg: string) => void;
   /** Overridable for tests; defaults to the built sibling of main.mjs. */
   workerPath?: string;
 };
 
-export class SpeechController {
+export class SpeechController implements SpeechHost {
   #deps: SpeechControllerDeps;
   #log: (msg: string) => void;
   #worker: UtilityProcess | undefined;
@@ -81,12 +82,31 @@ export class SpeechController {
   #idleTimer: NodeJS.Timeout | undefined;
   #download: { abort: AbortController; received: number } | undefined;
   #subscribers = new Map<string, SpeechSubscriber>();
-  #emit: (event: SpeechEvent, owner?: number) => void;
+  #emit: (event: SpeechEvent, owner?: string) => void;
+  #listeners = new Set<(event: SpeechEvent, owner?: string) => void>();
 
   constructor(deps: SpeechControllerDeps) {
     this.#deps = deps;
     this.#log = deps.log ?? ((m) => console.log(m));
-    this.#emit = deps.emit ?? ((event, owner) => this.sendToSubscribers(event, owner));
+    const toFrames = deps.emit ?? ((event: SpeechEvent, owner?: string) => this.sendToSubscribers(event, owner));
+    // Frames (desktop windows) AND host listeners (browser sockets, §3.6) hear
+    // every event; each side filters by owner itself.
+    this.#emit = (event, owner) => {
+      toFrames(event, owner);
+      for (const fn of this.#listeners) {
+        try {
+          fn(event, owner);
+        } catch {
+          // one listener's failure is not the others'
+        }
+      }
+    };
+  }
+
+  /** Hear every event (the browser socket bridge, §3.6). Returns an unsubscriber. */
+  addListener(fn: (event: SpeechEvent, owner?: string) => void): () => void {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
   }
 
   // -- event delivery --------------------------------------------------------
@@ -97,11 +117,11 @@ export class SpeechController {
   // "ipcNative missing" error for each — twelve a second while recording. A frame
   // subscribes when its preload's `speech.onEvent` is first called.
 
-  subscribe(owner: number, frame: WebFrameMain): void {
+  subscribe(owner: string, frame: WebFrameMain): void {
     this.#subscribers.set(`${frame.processId}:${frame.routingId}`, { owner, frame });
   }
 
-  sendToSubscribers(event: SpeechEvent, owner?: number): void {
+  sendToSubscribers(event: SpeechEvent, owner?: string): void {
     for (const [key, sub] of this.#subscribers) {
       if (owner !== undefined && sub.owner !== owner) continue;
       try {
@@ -219,8 +239,8 @@ export class SpeechController {
     if (this.#streams.size === 0) this.#armIdle();
   }
 
-  /** Open a stream owned by webContents `owner`. Resolves with its id once the engine is ready. */
-  async start(owner: number, opts: { language?: string; vocabulary?: string[] } = {}): Promise<string> {
+  /** Open a stream owned by `owner` (`wc:<webContents id>` or `ws:<socket id>`). Resolves with its id once the engine is ready. */
+  async start(owner: string, opts: { language?: string; vocabulary?: string[] } = {}): Promise<string> {
     if (speechModelStatus() !== 'ready') throw new Error('speech model is not downloaded');
     const worker = this.#ensureWorker();
     const id = randomUUID();
@@ -244,14 +264,14 @@ export class SpeechController {
   }
 
   /** Relay one PCM chunk. Unknown or foreign ids are dropped silently. */
-  feed(owner: number, id: string, pcm: Float32Array): void {
+  feed(owner: string, id: string, pcm: Float32Array): void {
     const rec = this.#streams.get(id);
     if (!rec || rec.owner !== owner || !this.#worker) return;
     this.#worker.postMessage({ t: 'feed', id, pcm });
   }
 
   /** Flush and close; resolves with the final text. */
-  async finish(owner: number, id: string): Promise<string> {
+  async finish(owner: string, id: string): Promise<string> {
     const rec = this.#streams.get(id);
     if (!rec || rec.owner !== owner || !this.#worker) throw new Error('no such speech stream');
     const done = new Promise((resolve, reject) => {
@@ -265,7 +285,7 @@ export class SpeechController {
     }
   }
 
-  cancel(owner: number, id: string): void {
+  cancel(owner: string, id: string): void {
     const rec = this.#streams.get(id);
     if (!rec || rec.owner !== owner) return;
     this.#worker?.postMessage({ t: 'cancel', id });
@@ -273,7 +293,7 @@ export class SpeechController {
   }
 
   /** A window went away: end everything it owned. */
-  releaseOwner(owner: number): void {
+  releaseOwner(owner: string): void {
     for (const [id, rec] of this.#streams) if (rec.owner === owner) this.cancel(owner, id);
     for (const [key, sub] of this.#subscribers) if (sub.owner === owner) this.#subscribers.delete(key);
   }

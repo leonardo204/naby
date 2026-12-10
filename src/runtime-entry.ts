@@ -1912,6 +1912,16 @@ export {
   type SpeechVerdict,
 } from './runtime/speech-correction.js';
 
+// Voice input from a browser (specs/speech-input.md §3.6): the Electron main
+// process installs the host; the shell's `/ws/speech` reads it.
+export {
+  getSpeechHost,
+  int16ToFloat32,
+  type SpeechHost,
+  type SpeechHostEvent,
+  type SpeechHostStatus,
+} from './speech/host.js';
+
 // -- memory work queue (specs/memory-worker.md) ------------------------------
 // The pure rules of the memory process's queue: coalescing by kind, one job at
 // a time, the rate-limit backoff, the re-seed from the backlog, and when the

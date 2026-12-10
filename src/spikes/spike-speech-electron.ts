@@ -13,6 +13,8 @@
 //   (c) the final transcript carries the fixture's words
 //   (d) a second stream on the warm worker opens much faster than the first
 //   (e) a different owner cannot finish someone else's stream
+//   (f) host listeners — the browser `/ws/speech` path, §3.6 — hear the same text
+//       events, tagged with the stream's owner
 //
 // SPIKE_SPEECH_WORKER=<packaged app.asar>/dist/electron/speech-worker.mjs runs the
 // worker out of an installed app instead (the asar / dlopen path, §7).
@@ -95,6 +97,7 @@ try {
     textEvents?: number;
     errors?: unknown[];
     foreignFinishRefused?: boolean;
+    listenerTextEvents?: number;
     logs?: string[];
   };
   if (!r.ok) throw new Error(`electron side failed: ${r.error}\n${(r.logs ?? []).join('\n')}`);
@@ -104,6 +107,11 @@ try {
   const missing = ['분기', '매출', '엑셀', '차트'].filter((w) => !(r.text ?? '').includes(w));
   record('(c) final transcript carries the fixture words', missing.length === 0, `"${r.text}" missing=[${missing.join(',')}]`);
   record('(d) a second stream on the warm worker opens fast (< 1 s)', (r.reopenMs ?? 1e9) < 1_000, `reopen ${r.reopenMs} ms (first ${r.openMs} ms)`);
+  record(
+    '(f) host listeners (the browser /ws/speech path) hear the stream’s text events, tagged with its owner',
+    (r.listenerTextEvents ?? 0) > 0 && r.listenerTextEvents === r.textEvents,
+    `listener text events=${r.listenerTextEvents} (frames path ${r.textEvents})`,
+  );
   record('(e) another owner cannot finish the stream', r.foreignFinishRefused === true, `refused=${r.foreignFinishRefused}`);
 } catch (e) {
   record('electron run', false, (e as Error).message);

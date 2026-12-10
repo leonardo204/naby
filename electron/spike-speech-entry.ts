@@ -45,7 +45,10 @@ app.whenReady().then(async () => {
     log: (m) => logs.push(m),
     ...(process.env.SPIKE_SPEECH_WORKER ? { workerPath: process.env.SPIKE_SPEECH_WORKER } : {}),
   });
-  const owner = 1;
+  const owner = 'wc:1';
+  // The browser path (§3.6) hears events through host listeners, not frames.
+  const heard: { kind: string; owner?: string }[] = [];
+  speech.addListener((e, o) => heard.push({ kind: e.kind, ...(o ? { owner: o } : {}) }));
   try {
     const status = speech.status();
     const pcm = readPcm16(process.env.SPIKE_SPEECH_WAV ?? '');
@@ -57,10 +60,10 @@ app.whenReady().then(async () => {
     const openMs = Date.now() - t0;
 
     // A foreign owner must not be able to feed or finish this stream.
-    speech.feed(owner + 1, id, new Float32Array(1280).fill(0.5));
+    speech.feed('wc:2', id, new Float32Array(1280).fill(0.5));
     let foreignFinishRefused = false;
     try {
-      await speech.finish(owner + 1, id);
+      await speech.finish('wc:2', id);
     } catch {
       foreignFinishRefused = true;
     }
@@ -86,6 +89,7 @@ app.whenReady().then(async () => {
       textEvents: events.filter((e) => e.kind === 'text').length,
       errors: events.filter((e) => e.kind === 'error'),
       foreignFinishRefused,
+      listenerTextEvents: heard.filter((h) => h.kind === 'text' && h.owner === owner).length,
       logs,
     });
   } catch (e) {

@@ -2,10 +2,10 @@
 id: speech-input
 title: 음성 입력 — 내 컴퓨터에서 받아쓰고, Haiku가 교정한 문장을 보낸다
 type: design
-version: 0.5.0
+version: 0.6.0
 status: in-progress
 scope: 입력창 마이크 버튼으로 말을 받아 실시간으로 받아쓰고, 전송할 때 Haiku가 인식 오류를 교정한 문장을 메인 턴에 넘기는 흐름. 로컬 STT 엔진(Nemotron 3.5 ASR Streaming 0.6B), 녹음 UI와 입력 끝 판단, 교정 레이어와 채팅창 안내, 말풍선 표시와 저장, macOS 권한과 패키징을 다룬다. 호출어("나비야"), 음성 응답(TTS), 음성 명령은 범위 밖이다.
-related: [naby-voice-layer, chat-message-queue, chat-file-attachments, settings-ia-reorg, packaging-path-resolution, browser-access]
+related: [naby-voice-layer, chat-message-queue, chat-file-attachments, settings-ia-reorg, packaging-path-resolution, browser-access, remote-access]
 updated: 2026-12-10
 ---
 
@@ -13,7 +13,7 @@ updated: 2026-12-10
 
 > 이 문서가 답하는 질문 — **"말로 입력하면 naby는 무엇을 받아쓰고, 모델에는 어떤 문장을 넘기며, 사용자는 모델이 알아들은 문장을 어떻게 확인하는가?"**
 >
-> 상태: S1~S4 구현 완료(2026-12-10). macOS 개발 빌드에서 사람이 말하기·교정까지 확인했다. 남은 것은 Windows 실기 확인과 GitHub draft 아티팩트(서명·공증본) 확인이다. 출발점은 사업전략팀 건의서 「[건의] naby 음성 인식 기능 지원 (호출어 "나비야~")」(Confluence AMAICT 4485349698, 2026-12-09)이다. 2026-12-10 사용자 결정으로 호출어는 빼고, 로컬 STT와 교정 레이어로 범위를 좁혔다.
+> 상태: S1~S5 구현 완료(2026-12-10). S1~S4는 macOS 개발 빌드와 Windows 설치본에서 사람이 확인했다. S5(브라우저 음성 입력)는 자동 검사만 통과했고 실기 확인이 남았다. 서명·공증된 macOS 설치본 확인도 남았다. 출발점은 사업전략팀 건의서 「[건의] naby 음성 인식 기능 지원 (호출어 "나비야~")」(Confluence AMAICT 4485349698, 2026-12-09)이다. 2026-12-10 사용자 결정으로 호출어는 빼고, 로컬 STT와 교정 레이어로 범위를 좁혔다.
 
 ## 1. 결정
 
@@ -85,7 +85,25 @@ macOS 한국어 TTS(Yuna)로 만든 다섯 문장으로 쟀다. 사람 목소리
 
 - 화면은 `getUserMedia`로 마이크를 열고, AudioWorklet에서 16kHz 모노 float32로 바꿔 preload IPC로 보낸다.
 - STT 프로세스는 `committed`와 `tentative`를 IPC로 돌려준다.
-- 브라우저 접속과 원격 접속(Tailscale)에서는 1차에 마이크 버튼을 숨긴다. 브라우저에서 마이크를 쓰려면 HTTPS가 필요하고, 오디오를 서버로 실어 나르는 경로를 따로 만들어야 한다.
+- 브라우저 접속과 원격 접속(Tailscale)은 S5에서 붙였다(3.6절).
+
+### 3.6 브라우저에서 쓰는 음성 입력 (S5)
+
+같은 PC의 브라우저나 Tailscale로 접속한 휴대폰에서도 같은 엔진으로 받아쓴다. 엔진은 여전히 naby가 도는 PC 한 곳에만 있다.
+
+```
+브라우저 마이크 → AudioWorklet(16kHz, 필요하면 다시 샘플링) → WebSocket /ws/speech (16비트 PCM)
+  → 셸 서버 → 음성 호스트(Electron의 SpeechController) → 작업 프로세스 → 엔진
+  ← 받아쓴 글자 이벤트 ←
+```
+
+- **연결**: Electron 메인이 `SpeechController`를 프로세스 전역의 "음성 호스트"로 등록한다(`installSpeechHost`). 셸 서버의 `/ws/speech`가 이것을 쓴다. 자격 증명 브리지와 같은 방식이다. `node server.mjs`만 돌 때는 호스트가 없어서 `unavailable`을 답하고, 입력창에 마이크가 보이지 않는다.
+- **소유자**: 스트림 소유자를 문자열로 구분한다. 창은 `wc:<webContents id>`, 브라우저 연결은 `ws:<uuid>`다. 다른 소유자의 스트림은 이어 쓰거나 끝낼 수 없다.
+- **인증**: `/ws/speech`는 따로 인증하지 않는다. 내장 서버가 모든 WebSocket 업그레이드를 먼저 검사(창 토큰, 브라우저 토큰, 짝지은 기기 토큰, Origin)한 뒤에야 라우팅한다.
+- **전송 형식**: 제어는 JSON 요청과 응답, 오디오는 16비트 바이너리 프레임이다. 초당 약 32KB이고, 한 프레임은 1초 분량(32,000바이트)까지 받는다.
+- **브라우저 조건**: 마이크는 안전한 주소에서만 열린다. Tailscale 원격 접속(`https://…ts.net`)과 같은 PC의 `127.0.0.1`이 여기에 해당한다. 16kHz로 오디오를 열지 못하는 브라우저(Safari 일부)는 하드웨어 속도로 열고, 워크렛이 평균 필터와 선형 보간으로 16kHz로 줄인다.
+- **권한 안내**: 브라우저에서 마이크가 막히면 macOS 시스템 설정이 아니라 주소창의 사이트 설정을 안내한다.
+- **음성이 가는 곳**: 휴대폰 마이크 소리가 Tailscale(암호화된 사설망)을 거쳐 내 PC로 간다. 외부 서비스로는 나가지 않는다.
 
 ## 4. 입력 UI
 
@@ -250,6 +268,7 @@ macOS는 녹음 중에 메뉴 막대에 마이크 사용 표시를 띄운다. na
 | S2 입력 UI | 마이크 버튼, 녹음 UI, AudioWorklet, IPC, 입력 끝 판단, macOS 권한과 entitlement | 개발 빌드에서 말하면 입력창에 글자가 흘러 들어감 |
 | S3 교정 | `speech-correction.ts`, Haiku 호출, 채팅창 안내, 말풍선 교체와 원문 보기, 메타데이터 저장 | 5.7절의 다섯 가지 상태가 모두 화면에 나옴 |
 | S4 설정과 배포 | 설정 › 음성, 용어 사전 편집, asarUnpack, Windows 재배포 패키지 처리 | GitHub draft 아티팩트로 macOS·Windows 실기 확인 |
+| S5 브라우저 음성 입력 | 음성 호스트, `/ws/speech`, 브라우저용 WebSocket 브리지, 다시 샘플링 | PC 브라우저와 iPhone Safari에서 받아쓰기 확인 |
 
 ## 12. 검증
 
@@ -264,7 +283,7 @@ macOS는 녹음 중에 메뉴 막대에 마이크 사용 표시를 띄운다. na
 2. 사용자가 입력창에서 손으로 고친 구간을 교정이 덮어쓰지 않게 하는 방법(2차).
 3. ~~Windows VC++ 재배포 패키지~~ — 정함(S4). 설치 관리자에 넣지 않고 오류 때 안내한다.
 4. 무음 판정을 소리 크기 기준에서 Silero VAD로 바꿀지. 사무실 소음 실측을 보고 정한다.
-5. 브라우저 접속과 원격 접속에서 음성 입력을 지원할지, 지원한다면 오디오를 서버로 보내는 경로를 어떻게 만들지.
+5. ~~브라우저·원격 접속 지원~~ — S5에서 구현(3.6절).
 
 ## 14. 구현 기록
 
@@ -364,7 +383,27 @@ S2·S3 뒤에 사람이 개발 빌드로 확인하며 고친 것:
 S4에서 남긴 것:
 
 - **GitHub draft 아티팩트 확인.** 서명·공증된 설치본에서 마이크 권한 창과 엔진 로딩을 확인해야 한다. 로컬 패키징본은 서명하지 않았다.
-- **Windows 실기 확인.** `spike:speech`와 설치본 모두 아직 돌리지 않았다.
+- ~~**Windows 실기 확인.**~~ 2026-12-10 확인. `Release` 워크플로를 수동 실행(publish 끔, 실행 48473572127)해 만든 서명 없는 NSIS 설치본에서 받아쓰기와 교정이 동작했다.
 - 앱 업데이트 직후 첫 녹음에서도 첫 로딩(약 30초)이 다시 생길 수 있다. 준비 중 안내와 소리 모아 두기로 버티지만, 업데이트 직후에도 미리 데울지는 실측 뒤 정한다.
 - 대기열을 거친 음성 메시지에는 안내가 남지 않는다(S3과 같다).
 - 릴리스할 때 `releaseNotes.ts`에 한국어·영어 항목을 써야 한다.
+
+### S5 브라우저 음성 입력 (2026-12-10)
+
+| 위치 | 파일 | 내용 |
+|---|---|---|
+| 런타임 | `src/speech/host.ts` | `SpeechHost` 인터페이스, 전역 등록·조회, 16비트 → float32 변환 |
+| Electron | `speech.ts`, `ipc.ts`, `boot.ts` | 소유자를 문자열로(`wc:`/`ws:`), 호스트 리스너, 부팅 때 호스트 등록·종료 때 해제 |
+| 셸 서버 | `src/lib/speechSocket.ts`, `wsServer.ts` | `/ws/speech` 핸들러(요청·응답, 바이너리 오디오, 소유자별 이벤트, 연결이 끊기면 정리) |
+| 셸 클라이언트 | `client/speech/speechBridge.ts` | 데스크톱은 IPC, 브라우저는 WebSocket을 쓰는 같은 모양의 브리지 |
+| 셸 클라이언트 | `pcmCapture.ts` | 16kHz가 아닐 때 워크렛 안에서 다시 샘플링 |
+| 셸 클라이언트 | `useSpeechInput.ts`, `SpeechSettingsPanel.tsx`, i18n | 브리지 교체, 브라우저용 권한·사용 불가 안내. AudioContext를 탭하는 순간(첫 await 전)에 만든다 — iOS Safari는 사용자 동작 안에서만 오디오를 시작한다 |
+| 셸 클라이언트 | `mobile/MobileChatInput.tsx`, `MobileChat.tsx` | 휴대폰 화면 입력창에도 마이크, 받아쓰는 동안 입력창에 글 표시(읽기 전용), 교정 중 말풍선과 교정 후 전송 |
+
+검증: 셸 테스트 5,712개(새 테스트: `/ws/speech` 4개, 다시 샘플링 3개), `spike:speech-electron` 6/6(호스트 리스너 경로 추가), `spike:whats-new` 29/29, `build:shell`(WebSocket 서버 번들과 Next 프로덕션 빌드) 통과.
+
+S5에서 남긴 것:
+
+- **실기 확인.** PC 브라우저(같은 PC와 Tailscale), iPhone Safari, Android Chrome에서 받아쓰기·교정을 사람이 확인해야 한다. 특히 Safari의 16kHz 처리와 휴대폰 화면의 입력창 배치를 본다.
+- 휴대폰 입력창은 받아쓰는 글을 흐린 글자로 구분하지 않고 입력창에 그대로 보여 준다(데스크톱의 겹쳐 그리기를 옮기지 않았다).
+- 대기열이 없는 휴대폰 화면에서 턴이 도는 동안 녹음하면, 받아쓴 글은 입력창에 남고 턴이 끝난 뒤 보내야 한다.

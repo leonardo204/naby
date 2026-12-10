@@ -19,6 +19,7 @@ import { CredentialVault, type SafeStorageLike } from './credentials.js';
 import { mintSessionToken, TOKEN_QUERY_PARAM } from './hardening.js';
 import { registerIpcHandlers, type BrowserAccessControl } from './ipc.js';
 import { SpeechController } from './speech.js';
+import { clearSpeechHost, installSpeechHost } from '../src/speech/host.js';
 import { startEmbeddedNextServer, type EmbeddedServer } from './next-server.js';
 import { installReloadGuard } from './reload-guard.js';
 import { ProviderProfileStore } from './providers.js';
@@ -511,6 +512,9 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
   // subscribed (SpeechController.sendToSubscribers): status to all of them,
   // text and errors to the frames of the webContents that opened the stream.
   const speech = new SpeechController({ log });
+  // …and for a BROWSER (same PC or a phone over Tailscale), the shell's
+  // `/ws/speech` reaches the same controller through this global (§3.6).
+  installSpeechHost(speech);
 
   const disposeIpc = registerIpcHandlers({
     vault,
@@ -537,6 +541,7 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
       // webContents that is already on its way out.
       updater.dispose();
       disposeIpc();
+      clearSpeechHost();
       speech.dispose();
       // Before the server closes: this releases the power-save blocker, and a
       // blocker still held while the process winds down would keep the machine

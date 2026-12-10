@@ -889,11 +889,12 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
     handle('speech:start', async (payload, event) => {
       if (!sp) return unavailable();
       const { language, vocabulary } = asObject(payload);
-      const owner = event.sender.id;
-      if (!watched.has(owner)) {
-        watched.add(owner);
+      const wcId = event.sender.id;
+      const owner = `wc:${wcId}`;
+      if (!watched.has(wcId)) {
+        watched.add(wcId);
         event.sender.once('destroyed', () => {
-          watched.delete(owner);
+          watched.delete(wcId);
           sp.releaseOwner(owner);
         });
       }
@@ -907,16 +908,16 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
       if (!sp) return unavailable();
       const { id } = asObject(payload);
       if (typeof id !== 'string') return fail('INTERNAL', 'id is required');
-      return ok({ text: await sp.finish(event.sender.id, id) });
+      return ok({ text: await sp.finish(`wc:${event.sender.id}`, id) });
     });
     handle('speech:cancel', (payload, event) => {
       const { id } = asObject(payload);
-      if (typeof id === 'string') sp?.cancel(event.sender.id, id);
+      if (typeof id === 'string') sp?.cancel(`wc:${event.sender.id}`, id);
       return ok(null);
     });
     ipcMain.on(SPEECH_SUBSCRIBE, (event) => {
       if (!sp || !isAllowedFrame(event as unknown as IpcMainInvokeEvent, deps.allowedOrigin)) return;
-      if (event.senderFrame) sp.subscribe(event.sender.id, event.senderFrame);
+      if (event.senderFrame) sp.subscribe(`wc:${event.sender.id}`, event.senderFrame);
     });
     ipcMain.on(SPEECH_FEED, (event, payload: unknown) => {
       if (!sp || !isAllowedFrame(event as unknown as IpcMainInvokeEvent, deps.allowedOrigin)) return;
@@ -925,7 +926,7 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
       // One 80 ms block is 1,280 samples. Anything far larger is not a capture
       // block; refuse it rather than hand the engine minutes of audio at once.
       if (pcm.length === 0 || pcm.length > 16_000) return;
-      sp.feed(event.sender.id, id, pcm);
+      sp.feed(`wc:${event.sender.id}`, id, pcm);
     });
   }
 
