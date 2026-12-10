@@ -23,7 +23,27 @@
 // listed. (`spike:subagent-model` was NOT re-run against a real sign-in for that
 // bump.) Re-checked against SDK 0.3.319 / CLI **2.1.319** (build 2026-11-05) on
 // 2026-11-09 (and against SDK 0.3.322 / CLI 2.1.322 on 2026-11-10): every name is
-// still present and `ANTHROPIC_DEFAULT_MODEL` is now listed (`spike:subagent-model` was not re-run for this bump either). They are therefore a fact about one build, not a documented contract: the CLI has
+// still present and `ANTHROPIC_DEFAULT_MODEL` is now listed (`spike:subagent-model` was not re-run for this bump either).
+// Re-checked against SDK 0.3.337 / CLI **2.1.337** on 2026-12-10: every name below
+// is still present. Among the names new since 0.3.322, the model-related ones are
+// `CLAUDE_CODE_SUBAGENT_NO_SMALL_MODELS`, `CLAUDE_CODE_MODEL_NOBODY_CHOSE`,
+// `CLAUDE_CODE_THINKING_RESUMPTION`, `CLAUDE_CODE_FIRST_CALL_THINKING_TITLES` and
+// `CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS`.
+// `CLAUDE_CODE_SUBAGENT_NO_SMALL_MODELS` was read out of the 2.1.337 code: it is
+// live only when the CLI is ALSO launched diskless (a host-run session) or with
+// `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` set. Then every subagent that would run on
+// Sonnet or Haiku runs on a larger model (Opus first, else the inherited one), the
+// Agent tool stops offering `sonnet`/`haiku`, a subagent with no larger model
+// available is refused ("no model larger than Sonnet is available"), and a `model`
+// in CLAUDE_CODE_EXTRA_BODY is dropped. naby launches the CLI on disk and never
+// sets the host variable, so the switch alone does nothing here, and it is NOT
+// listed (a row states what a variable does to THIS app's turns). If a user
+// exports both, naby's haiku delegations would run on Opus — the case to add a
+// row for. `spike:subagent-model` was not
+// re-run: its sign-in precheck reads ~/.claude/.credentials.json and this
+// machine keeps the sign-in in the keychain (the `supportedModels()` probe, which
+// uses the real sign-in, ran: opus → Opus 5.5, fable → Fable 5.2, sonnet →
+// Sonnet 5.5, haiku → Haiku 5.5). They are therefore a fact about one build, not a documented contract: the CLI has
 // already changed how it resolves a subagent model once (the environment variable
 // came FIRST before 2.1.251), and it can add or drop a variable in any release.
 // SO, ON EVERY SDK BUMP: re-extract the strings from the new binary, reconcile
