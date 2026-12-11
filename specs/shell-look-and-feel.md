@@ -2,11 +2,11 @@
 id: shell-look-and-feel
 title: 셸 룩앤필 — 프로토타입 팔레트를 토큰으로 옮긴다
 type: design
-version: 0.2.2
+version: 0.2.3
 status: review
 scope: naby 셸(cockpit)의 색·모서리·그림자·글꼴을 대화형 다중 에이전트 프로토타입(`demo/multi-agent-chat/index.html`)에 맞추는 설계. 토큰 교체, 하드코딩 상태색 이관, 표면별 모양 변경, HTML 출력 스타일 동기화, 스크린샷 검증을 다룬다. multi-agent-chat R7의 설계이고 마일스톤 MAC-M0다. 참가자 UI 자체(명단·말풍선 발언자·승인 카드의 동작)는 multi-agent-chat이 맡는다.
-related: [multi-agent-chat, settings-ia-reorg, packaging-path-resolution]
-updated: 2026-10-19
+related: [multi-agent-chat, settings-ia-reorg, packaging-path-resolution, mobile-ui]
+updated: 2026-12-10
 ---
 
 # 셸 룩앤필 — 프로토타입 팔레트를 토큰으로 옮긴다

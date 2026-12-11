@@ -2,10 +2,10 @@
 id: browser-access
 title: 같은 PC의 브라우저에서 나비 쓰기 (원격 접속 1단계)
 type: design
-version: 0.3.2
+version: 0.3.3
 status: review
 scope: 나비 앱이 켜져 있는 동안 같은 PC의 웹 브라우저에서 나비 화면(세션·프로젝트·그룹·대화)을 쓰게 하는 진입 경로와 인증, 브라우저에서 쓸 수 없는 Electron 전용 기능의 처리. 다른 기기(폰·다른 PC)에서의 접속과 기기 간 동기화는 다루지 않는다.
-related: [remote-access, packaging-path-resolution, chat-connection-status, chat-message-queue, project-groups, session-context-management, telegram-chat, device-handoff, speech-input]
+related: [remote-access, packaging-path-resolution, chat-connection-status, chat-message-queue, project-groups, session-context-management, telegram-chat, device-handoff, speech-input, mobile-ui]
 updated: 2026-12-10
 ---
 

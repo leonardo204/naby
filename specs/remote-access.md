@@ -2,10 +2,10 @@
 id: remote-access
 title: 집과 외근지에서 사무실 PC의 나비 쓰기 (원격 접속 2단계, Tailscale)
 type: design
-version: 0.5.1
+version: 0.5.2
 status: review
 scope: 사무실 PC에서 돌고 있는 나비에 집 PC·노트북·폰의 브라우저가 Tailscale 사설망으로 들어와 하던 작업을 이어 가는 경로. 접속 경로(tailscale serve), 기기 연결과 인증, 화면 잠금·잠자기 중에도 접속을 유지하는 전원 규칙, 원격 화면에서 쓸 수 없는 기능의 처리를 다룬다. 기기 사이 데이터 동기화는 다루지 않는다.
-related: [browser-access, device-handoff, telegram-chat, chat-connection-status, chat-message-queue, claude-relogin-guide, session-context-management, speech-input]
+related: [browser-access, device-handoff, telegram-chat, chat-connection-status, chat-message-queue, claude-relogin-guide, session-context-management, speech-input, mobile-ui]
 updated: 2026-12-10
 ---
 

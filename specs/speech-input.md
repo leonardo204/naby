@@ -2,10 +2,10 @@
 id: speech-input
 title: 음성 입력 — 내 컴퓨터에서 받아쓰고, Haiku가 교정한 문장을 보낸다
 type: design
-version: 0.7.0
+version: 0.7.1
 status: in-progress
 scope: 입력창 마이크 버튼으로 말을 받아 실시간으로 받아쓰고, 전송할 때 Haiku가 인식 오류를 교정한 문장을 메인 턴에 넘기는 흐름. 로컬 STT 엔진(Nemotron 3.5 ASR Streaming 0.6B), 녹음 UI와 입력 끝 판단, 교정 레이어와 채팅창 안내, 말풍선 표시와 저장, macOS 권한과 패키징을 다룬다. 호출어("나비야"), 음성 응답(TTS), 음성 명령은 범위 밖이다.
-related: [naby-voice-layer, chat-message-queue, chat-file-attachments, settings-ia-reorg, packaging-path-resolution, browser-access, remote-access]
+related: [naby-voice-layer, chat-message-queue, chat-file-attachments, settings-ia-reorg, packaging-path-resolution, browser-access, remote-access, mobile-ui]
 updated: 2026-12-10
 ---
 

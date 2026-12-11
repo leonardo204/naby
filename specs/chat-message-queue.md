@@ -2,10 +2,10 @@
 id: chat-message-queue
 title: 생각 중에 보낸 메시지 대기열
 type: design
-version: 0.1.4
+version: 0.1.5
 status: review
 scope: 나비가 답하는 중(또는 다른 탭에서 같은 세션이 도는 중)에 사용자가 보낸 메시지를 대기열에 두었다가 차례가 끝나면 자동으로 보내는 채팅 작성기 동작. 대기열 표시·수정·삭제, 멈춤과 오류 때의 처리, 여러 개가 쌓였을 때의 합치기를 다룬다. 서버의 "세션당 실행 하나" 규칙은 바꾸지 않는다.
-related: [multi-agent-chat, chat-connection-status, chat-file-attachments, speech-input]
+related: [multi-agent-chat, chat-connection-status, chat-file-attachments, speech-input, mobile-ui]
 updated: 2026-12-10
 ---
 

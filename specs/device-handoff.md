@@ -2,11 +2,11 @@
 id: device-handoff
 title: 기기를 옮겨 가며 이어 쓰기 (원격 접속 3단계)
 type: design
-version: 0.2.0
+version: 0.2.1
 status: review
 scope: 사무실 앱 창, 같은 PC의 브라우저, 집 PC·폰의 원격 화면이 한 나비 서버를 함께 쓸 때 화면마다 따로 둘 것(열린 탭, 보고 있던 세션)과 함께 맞출 것(입력창 초안, 읽음 표시)을 정한다. 자리에 없을 때의 폰 알림 경로도 정한다. 데이터 동기화는 다루지 않는다.
-related: [browser-access, remote-access, telegram-chat, chat-message-queue, chat-file-attachments]
-updated: 2026-12-08
+related: [browser-access, remote-access, telegram-chat, chat-message-queue, chat-file-attachments, mobile-ui]
+updated: 2026-12-10
 ---
 
 # 기기를 옮겨 가며 이어 쓰기 (원격 접속 3단계)

@@ -2,10 +2,10 @@
 id: chat-file-attachments
 title: 입력창 파일 첨부 — 칩으로 보이고 경로로 넘긴다
 type: design
-version: 0.2.4
+version: 0.2.6
 status: implemented
 scope: Finder·탐색기에서 복사하거나 끌어 온 파일, 첨부 버튼으로 고른 파일을 입력창이 받는 방식. 이미지는 지금처럼 인라인으로 첨부하고, 나머지 파일과 폴더는 칩으로 보여 준 뒤 에이전트에는 절대 경로로 넘긴다. 첨부한 경로의 읽기 허용, 임시 폴더 파일 복사, 대화 기록 표시를 다룬다. ai-sdk 엔진의 PDF·Office 내용 추출은 2차로 미룬다.
-related: [chat-message-queue, cross-project-context, multi-agent-chat, agy-subagent, speech-input]
+related: [chat-message-queue, cross-project-context, multi-agent-chat, agy-subagent, speech-input, mobile-ui]
 updated: 2026-12-10
 ---
 
@@ -105,6 +105,7 @@ macOS 스크린샷 도구는 그림과 저장된 파일을 함께 올린다. 이
 |---|---|
 | 형식 만들기·읽기·합치기 | `shell/packages/feature/agent/src/shared/attachedFiles.ts` |
 | 임시 폴더 복사, 읽기 허용 경로 | `shell/packages/feature/agent/src/server/lib/attachedFilesServer.ts` |
+| 원격 화면 업로드(`POST /api/attachments/upload`, mobile-ui §7 C3) | `shell/packages/feature/agent/src/server/api/attachments-upload.ts`, `attachedFilesServer.ts`의 `saveUploadedFile` |
 | 복사 연결 | `engines/orchestrator.ts` `dispatchRun` 맨 앞 |
 | 읽기 허용 연결 | `engines/naby.ts` `buildWorkspaceTools`의 `readRoots` |
 | iframe 브리지 연결 | `workspace/src/client/nabyBridgeShim.ts`, `TabManager.tsx` |
