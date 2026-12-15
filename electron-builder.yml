@@ -261,7 +261,9 @@ asarUnpack:
 
 mac:
   # macos-latest runners are arm64 (design §6.1); per-arch until there is a
-  # reason to fight the universal-binary asar merge.
+  # reason to fight the universal-binary asar merge. The Intel build does not
+  # read this list: release.yml's `macos-intel` job passes `--mac dmg zip --x64`,
+  # and explicit CLI targets replace it.
   target:
     - target: dmg
       arch: [arm64]

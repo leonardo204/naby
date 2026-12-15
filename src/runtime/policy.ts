@@ -126,6 +126,116 @@ export function backgroundBashRefusal(call: ToolCall): GateDecision | undefined 
   };
 }
 
+/** Seconds of shell-side waiting above which a foreground command is refused
+ *  (`longWaitRefusal`). A short `sleep 5` for a server to bind is fine; past
+ *  this the conversation is visibly stuck on a timer. */
+export const LONG_WAIT_SECONDS = 30;
+
+/** The ceiling above which a BOUNDED polling loop is refused. A readiness probe
+ *  (`for i in $(seq 1 60); do docker info && break; sleep 3; done`) usually
+ *  breaks within seconds, so judging it by its 180s ceiling would refuse a
+ *  harmless wait. Replayed against 8,012 real commands, 300s kept every refusal
+ *  a real wait and still caught 225 of the ~300 blocked minutes. */
+export const LONG_POLL_CEILING_SECONDS = 300;
+
+/** A heredoc body is text being written or piped (a script file, a Python
+ *  program), not shell the command runs, so its `sleep`s are not this
+ *  command's waits. */
+function withoutHeredocBodies(command: string): string {
+  const lines = command.split('\n');
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    kept.push(line);
+    const tag = /<<-?\s*['"]?(\w+)['"]?/.exec(line)?.[1];
+    if (!tag) continue;
+    i++;
+    while (i < lines.length && lines[i]!.trim() !== tag) i++;
+  }
+  return kept.join('\n');
+}
+
+/** Seconds a single `sleep` argument stands for: `5`, `0.5`, `2m`, `1h`. */
+function sleepSeconds(arg: string): number {
+  const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(arg);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  const unit = m[2] === 'm' ? 60 : m[2] === 'h' ? 3600 : m[2] === 'd' ? 86400 : 1;
+  return n * unit;
+}
+
+/**
+ * How long a shell line deliberately waits, in seconds, as far as the text shows.
+ *
+ * Only the shell's own `sleep` word counts, outside heredoc bodies. Returns
+ * `{ seconds, loop }`: for a `for` loop with a literal bound (`seq 1 40`,
+ * `{1..40}`) the seconds are the loop's CEILING and `loop` is 'bounded'; a
+ * `while`/`until` loop has no readable ceiling and is 'open'. This is a reading
+ * of intent, not a proof.
+ */
+export function plannedWait(command: string): { seconds: number; loop: 'none' | 'bounded' | 'open' } {
+  const text = withoutHeredocBodies(command);
+  const sleepRe = /(?:^|[\s;&|(){}`])sleep\s+(\d+(?:\.\d+)?[smhd]?)(?=$|[\s;&|)}`])/g;
+  let once = 0;
+  for (const m of text.matchAll(sleepRe)) once += sleepSeconds(m[1]!);
+  if (once === 0) return { seconds: 0, loop: 'none' };
+  if (/(?:^|[\s;&|(])(?:while|until)\s/.test(text) && !/\bwhile\s+(?:IFS=\S*\s+)?read\b/.test(text)) {
+    return { seconds: once, loop: 'open' };
+  }
+  const bound = /\bseq\s+(?:\d+\s+)?(\d+)\b/.exec(text)?.[1] ?? /\{\d+\.\.(\d+)\}/.exec(text)?.[1];
+  if (bound && /\bfor\s/.test(text)) return { seconds: once * Number(bound), loop: 'bounded' };
+  return { seconds: once, loop: 'none' };
+}
+
+/** Does this shell line plan a wait long enough to refuse in the foreground?
+ *  Open-ended `while`/`until` loops are NOT refused: they wait on a condition
+ *  (usually a log line of something already started) and in the measured data
+ *  mostly ended within seconds; there is no ceiling to judge them by. */
+export function isLongForegroundWait(command: string): boolean {
+  const w = plannedWait(command);
+  if (w.loop === 'open') return false;
+  if (w.loop === 'bounded') return w.seconds > LONG_POLL_CEILING_SECONDS;
+  return w.seconds > LONG_WAIT_SECONDS;
+}
+
+/**
+ * THE THIRD SHAPE OF CALL REFUSED BEFORE ANY RULE: a foreground command that
+ * plans to wait (a long `sleep`, a polling loop). Measured on a real install
+ * (2026-12-10..15): 29% of all foreground Bash time was `sleep`/poll loops —
+ * `… & sleep 590`, `for i in $(seq 1 40); do kubectl …; sleep 15; done` — and
+ * for that whole time the conversation was blocked. The wait itself is fine;
+ * doing it in the foreground is not. `naby_start_job` runs the same command,
+ * frees the conversation and wakes naby with the result, so nothing about the
+ * check is lost — only the blocking is.
+ *
+ * Applied only where `naby_start_job` exists for the caller: the hub's own
+ * top-level calls with a project open and outside plan mode (`realPolicy`'s
+ * `refuseLongWaits`). A subagent or a participant cannot start a naby job, and a
+ * refusal that names a tool the caller does not have is worse than the wait.
+ *
+ * A capability refusal, like `backgroundBashRefusal`: nothing unsafe happened.
+ */
+export function longWaitRefusal(call: ToolCall): GateDecision | undefined {
+  if (normalizeToolName(call.toolName) !== 'Bash') return undefined;
+  if (call.subagent) return undefined;
+  const input = call.input;
+  if (typeof input !== 'object' || input === null) return undefined;
+  const command = (input as { command?: unknown }).command;
+  if (typeof command !== 'string') return undefined;
+  if (!isLongForegroundWait(command)) return undefined;
+  const wait = plannedWait(command).seconds;
+  return {
+    behavior: 'deny',
+    refusal: 'capability',
+    reason:
+      'Waiting in the foreground is not available: this command sleeps or polls ' +
+      `(up to about ${Math.round(wait)}s), and the user's conversation is blocked for all of it. ` +
+      'Run the same command with naby_start_job instead — it ' +
+      'frees the conversation and gives you a new turn with the output when it finishes, so the check ' +
+      'still happens. Then tell the user what you started and that you will report the result.',
+  };
+}
+
 /**
  * The path argument(s) each file-WRITING tool carries, by tool name: ours
  * (`fs-tools.ts`) and the Agent SDK's built-ins. `run_command` / `Bash` are not
@@ -205,11 +315,18 @@ export function realPolicy(deps: {
   writeProtectedRoots?: readonly string[];
   /** The turn's project directory, for resolving relative write paths. */
   cwd?: string;
+  /** Refuse foreground waits (`longWaitRefusal`). Set only where the caller can
+   *  use `naby_start_job` instead. Absent ⇒ nothing changes. */
+  refuseLongWaits?: boolean;
 }): DecisionPolicy {
   return async (call: ToolCall): Promise<GateDecision> => {
     // Above the rules on purpose — see `backgroundBashRefusal`.
     const refused = backgroundBashRefusal(call);
     if (refused) return refused;
+    if (deps.refuseLongWaits) {
+      const waiting = longWaitRefusal(call);
+      if (waiting) return waiting;
+    }
     // Above the rules for the same kind of reason — see `protectedWriteRefusal`.
     const protectedRefusal = protectedWriteRefusal(call, {
       roots: deps.writeProtectedRoots ?? [],

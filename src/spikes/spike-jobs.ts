@@ -71,7 +71,7 @@ const {
 } = await import('../runtime/job-tools.js');
 const { isConsequentialTool, classifyToolConsequence } = await import('../runtime/checkin.js');
 const { phase1HarnessFloor } = await import('../runtime/gate.js');
-const { realPolicy, backgroundBashRefusal } = await import('../runtime/policy.js');
+const { realPolicy, backgroundBashRefusal, longWaitRefusal } = await import('../runtime/policy.js');
 const { BUILTIN_PERSONA_SEED } = await import('../runtime/agents.js');
 type Executor = import('../runtime/engine.js').Executor;
 type ToolOutput = import('../runtime/engine.js').ToolOutput;
@@ -635,6 +635,61 @@ async function main(): Promise<boolean> {
       'that same allow-rule still allows an ordinary command',
       fgViaPolicy.behavior === 'allow',
       `behavior=${fgViaPolicy.behavior}`,
+    );
+  }
+
+  // ---- No waiting in the foreground (2026-12-15) ----------------------------
+  //
+  // 29% of measured foreground Bash time was sleep/poll; the same command run
+  // as a naby job frees the conversation and still reports.
+  {
+    const bash = (command: string, extra: Record<string, unknown> = {}) =>
+      ({ toolCallId: 'w', toolName: 'Bash', input: { command }, ...extra }) as never;
+    const cases: Array<[string, boolean]> = [
+      ['sleep 590; cat /tmp/e2e.log', true],
+      ['(node check.mjs > /tmp/b.log 2>&1) & sleep 580; grep FAIL /tmp/b.log', true],
+      ['for i in $(seq 1 40); do kubectl get deploy x && break; sleep 15; done', true],
+      ['sleep 2m', true],
+      ['sleep 5; curl -s localhost:3000', false],
+      ['for i in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 3; done', false],
+      ['until grep -q DONE /tmp/x.log; do sleep 5; done', false],
+      ["cat > /tmp/run.sh <<'EOF'\nsleep 600\nEOF\nchmod +x /tmp/run.sh", false],
+      ["python3 - <<'EOF'\nimport time\ntime.sleep(100)\nEOF", false],
+      ['npm test', false],
+    ];
+    const wrong = cases.filter(([c, want]) => (longWaitRefusal(bash(c)) !== undefined) !== want);
+    record(
+      checks,
+      '(w1) long sleeps and long polling loops are refused; short waits, readiness probes, open loops and heredoc text are not',
+      wrong.length === 0,
+      wrong.length ? `wrong: ${wrong.map(([c]) => c.slice(0, 40)).join(' | ')}` : `${cases.length} cases`,
+    );
+    const refused = longWaitRefusal(bash('sleep 600'));
+    record(
+      checks,
+      '(w2) the refusal names naby_start_job and is a capability refusal',
+      refused?.behavior === 'deny' && refused.reason.includes('naby_start_job') && refused.refusal === 'capability',
+      `refusal=${refused?.behavior === 'deny' ? refused.refusal : 'none'}`,
+    );
+    record(
+      checks,
+      '(w3) a subagent call is never refused for waiting (it has no naby_start_job)',
+      longWaitRefusal(bash('sleep 600', { subagent: { agentId: 'a', taskType: 'local_agent' } })) === undefined,
+      'subagent sleep 600 allowed',
+    );
+    const off = realPolicy({ rules: [] as never, fallback: () => ({ behavior: 'allow' }) as never });
+    const on = realPolicy({
+      rules: [{ toolPattern: 'Bash', effect: 'allow', scope: 'user' }] as never,
+      fallback: () => ({ behavior: 'allow' }) as never,
+      refuseLongWaits: true,
+    });
+    const offD = await off(bash('sleep 600'));
+    const onD = await on(bash('sleep 600'));
+    record(
+      checks,
+      '(w4) realPolicy refuses only with refuseLongWaits, and an allow-rule does not override it',
+      offD.behavior === 'allow' && onD.behavior === 'deny',
+      `off=${offD.behavior} on=${onD.behavior}`,
     );
   }
 
