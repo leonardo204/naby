@@ -205,6 +205,16 @@ export type ActivityKind =
   // `list`), op, the verdict, and — when the user was asked — what they
   // answered. Never the content that was read.
   | 'cross_project_access'
+  // -- process principles (specs/process-factory-principles.md) -------------
+  //
+  // guard_added / guard_removed: a user-approved check was added or removed
+  // (id, tool, pattern, reason). criteria_set: naby recorded completion
+  // criteria for this session (count, and the criteria text). independent_check:
+  // a read-only checker finished (verdict, criteria and problem counts, ms).
+  | 'guard_added'
+  | 'guard_removed'
+  | 'criteria_set'
+  | 'independent_check'
   // -- accounting -----------------------------------------------------------
   // browser-access R17: pair codes issued/spent/refused, browser tokens revoked.
   // Never a code or a token value.

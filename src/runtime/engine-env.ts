@@ -29,6 +29,12 @@
 // `CLAUDE_CODE_SUBAGENT_NO_SMALL_MODELS`, `CLAUDE_CODE_MODEL_NOBODY_CHOSE`,
 // `CLAUDE_CODE_THINKING_RESUMPTION`, `CLAUDE_CODE_FIRST_CALL_THINKING_TITLES` and
 // `CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS`.
+// Re-checked against SDK 0.3.346 / CLI **2.1.346** on 2026-12-15: every name below
+// is still present (grepped with `grep -a`; `strings` refuses this binary's Mach-O
+// layout, and the binary packs many names into run-on strings, so a whole-binary
+// name diff overstates what is gone). No new model ids; the live probe resolves
+// `default` to Opus 5.5 (it was Fable 5.2 under 0.3.322), which naby does not rely
+// on — `pickCatalogValue` picks opus/fable rows by value.
 // `CLAUDE_CODE_SUBAGENT_NO_SMALL_MODELS` was read out of the 2.1.337 code: it is
 // live only when the CLI is ALSO launched diskless (a host-run session) or with
 // `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` set. Then every subagent that would run on

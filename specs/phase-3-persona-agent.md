@@ -2,14 +2,16 @@
 id: phase-3-persona-agent
 title: Phase 3 — Personal Persona Agent (naby 자체 에이전트 레이어)
 type: design
-version: 0.13.0
+version: 0.13.1
 status: review
 scope: naby 자체의 에이전트 레이어 — 페르소나 에이전트 데이터 모델, @ 라우팅, Settings 재편, 마일스톤 M1~M6(모델·라우팅·자율/에스컬레이션·학습·신뢰지표·내보내기). 신뢰 지표 알고리즘은 butterfly-trust-meter, 원장 계약은 checkin-contracts, 내보내기는 agent-export로 내려간다.
 related: [multi-agent-chat, phase-3-butterfly-trust-meter, phase-3-checkin-contracts, phase-3-agent-export, phase-3-continuous-learning, phase-3-persona-hardening, phase-3-memory-hygiene, phase-3-fast-evolution, phase-2-2.5-plan, personalization-strategy, harness-portability-strategy, phase-1_5-memory-contracts, settings-ia-reorg]
-updated: 2026-10-16
+updated: 2026-12-15
 ---
 
 # Phase 3 — Personal Persona Agent (naby 자체 에이전트 레이어)
+
+> **2026-12-15 변경([process-factory-principles](process-factory-principles.md) §8)**: 페르소나 시드의 운영 규칙에 `CRITERIA FIRST`와 `TURN REPEATED CORRECTIONS INTO CHECKS`가 더해지고, `VERIFY BEFORE DONE`이 독립 검사를 전제로 바뀐다.
 
 > 상태: 설계 초안(2026-07-25). 프로젝트의 최종 목표를 구조로 옮기는 전환점이다.
 > 한 줄 요약: naby를 "하네스(도구)를 지원하는 환경"에서 "사용자를 대리하는 **페르소나 에이전트**를 내장한 제품"으로 바꾼다.

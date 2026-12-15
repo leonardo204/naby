@@ -18,6 +18,7 @@ import type { GateDecision, ToolCall } from './engine.js';
 import { CASE_INSENSITIVE_FS, isPathInside } from './fs-tools.js';
 import type { DecisionPolicy } from './gate.js';
 import type { HarnessScope, PolicyEffect, PolicyRule } from './store/store.js';
+import { ADD_GUARD_TOOL_NAME, REMOVE_GUARD_TOOL_NAME, guardRefusal, type Guard } from './guards.js';
 
 /** The tool name a rule matches against. The gate sees bare names (engine.ts);
  *  kept as a seam so a future change to how MCP names are presented has ONE place
@@ -318,6 +319,9 @@ export function realPolicy(deps: {
   /** Refuse foreground waits (`longWaitRefusal`). Set only where the caller can
    *  use `naby_start_job` instead. Absent ⇒ nothing changes. */
   refuseLongWaits?: boolean;
+  /** The user-approved guards (`guards.ts`), read on every call so an approval
+   *  takes effect at once. Absent ⇒ no guards. */
+  guards?: () => readonly Guard[];
 }): DecisionPolicy {
   return async (call: ToolCall): Promise<GateDecision> => {
     // Above the rules on purpose — see `backgroundBashRefusal`.
@@ -326,6 +330,29 @@ export function realPolicy(deps: {
     if (deps.refuseLongWaits) {
       const waiting = longWaitRefusal(call);
       if (waiting) return waiting;
+    }
+    // A user-approved guard (process-factory-principles §5) outranks every
+    // rule: it IS the user's rule, made specific. Read per call.
+    if (deps.guards) {
+      let guards: readonly Guard[] = [];
+      try {
+        guards = deps.guards();
+      } catch {
+        guards = [];
+      }
+      const blocked = guardRefusal(call, guards);
+      if (blocked) return blocked;
+    }
+    // Adding or removing a guard ALWAYS asks, whatever the rules say: a guard
+    // the model could add silently would be the model writing the user's rules,
+    // and one it could remove silently would be no guard at all.
+    const bare = normalizeToolName(call.toolName);
+    if (bare === ADD_GUARD_TOOL_NAME || bare === REMOVE_GUARD_TOOL_NAME) {
+      if (deps.requestApproval) return deps.requestApproval(call);
+      return {
+        behavior: 'deny',
+        reason: 'Changing the user\'s checks needs their approval, and nobody can be asked in this turn. Tell the user what you would change instead.',
+      };
     }
     // Above the rules for the same kind of reason — see `protectedWriteRefusal`.
     const protectedRefusal = protectedWriteRefusal(call, {

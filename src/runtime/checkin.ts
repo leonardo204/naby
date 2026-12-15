@@ -116,6 +116,19 @@ export const OBSERVATION_RUNTIME_TOOLS: readonly string[] = [
   'naby_memory_read',
   'naby_memory_search',
   'naby_memory_journal',
+  // naby's own process report (process-factory-principles §4.3) — reads the
+  // activity log and renders numbers; nothing changes or leaves.
+  'naby_process_report',
+  // The rest of process-factory-principles (§5-§7). Listing guards and
+  // recording criteria change nothing outside naby. Adding or removing a guard
+  // is ASKED on every call (policy.ts), so it is never an unasked action.
+  // `naby_verify` starts a read-only checker whose own calls are gated and
+  // counted separately, like `naby_delegate`.
+  'naby_list_guards',
+  'naby_add_guard',
+  'naby_remove_guard',
+  'naby_set_criteria',
+  'naby_verify',
   // Harness built-ins that inspect or bookkeep. Deliberately NOT added to
   // `OBSERVATION_BUILTINS` in gate.ts: that list is the Phase-1 permission
   // allowlist, and widening what may RUN is a different decision from widening

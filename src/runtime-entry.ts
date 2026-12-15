@@ -2182,3 +2182,32 @@ export {
   onMemoryFactCreated,
   type RevertResult,
 } from './runtime/memory-revisions.js';
+
+// PROCESS PRINCIPLES (specs/process-factory-principles.md §5-§7): user-approved
+// guards, completion criteria and the independent check's pure parts.
+export {
+  GUARDS_SETTING_KEY,
+  ADD_GUARD_TOOL_NAME,
+  REMOVE_GUARD_TOOL_NAME,
+  LIST_GUARDS_TOOL_NAME,
+  GUARD_REFUSAL_PREFIX,
+  buildGuardTools,
+  readGuards,
+  type Guard,
+} from './runtime/guards.js';
+export {
+  SET_CRITERIA_TOOL_NAME,
+  VERIFY_TOOL_NAME,
+  CHECK_MODEL_SETTING,
+  buildCriteriaTool,
+  readCriteria,
+  verifySchema,
+  readCheckMinFiles,
+  shouldAutoCheck,
+  checkerRefusal,
+  buildCheckerPrompt,
+  parseCheckResult,
+  renderCheckReport,
+  type CheckResult,
+  type StoredCriteria,
+} from './runtime/independent-check.js';

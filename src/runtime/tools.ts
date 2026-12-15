@@ -41,6 +41,7 @@ import {
   type DelegationSink,
 } from './delegate.js';
 import { buildJobTools, type JobToolOptions } from './job-tools.js';
+import { buildProcessReportTools } from './process-report.js';
 import {
   CHECKIN_TOOL_NAME,
   CHECKIN_MAX_OPTIONS,
@@ -1247,5 +1248,15 @@ export function buildToolset(
     toolSchemas.push(...jobTools.toolSchemas);
     Object.assign(executors, jobTools.executors);
   }
+  // ---- naby_process_report (process-factory-principles §4) ----
+  // Read-only, on every engine: measures naby's own process from the activity
+  // log. Needs no sink — it reads the log directory this process writes to and
+  // answers plainly when logging is off.
+  {
+    const report = buildProcessReportTools();
+    toolSchemas.push(...report.toolSchemas);
+    Object.assign(executors, report.executors);
+  }
+  // ---- end naby_process_report ----
   return { toolSchemas, executors };
 }
