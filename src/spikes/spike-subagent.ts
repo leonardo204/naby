@@ -138,6 +138,35 @@ record(
   JSON.stringify(patchedRunning?.task),
 );
 
+// A FOREGROUND SHELL COMMAND IS A `local_bash` TASK TOO on newer CLIs; only
+// `is_backgrounded` says the model was waiting on it. It has to cross the seam,
+// or the shell draws every plain `git commit` as a background job.
+const fgShell = describeHarnessMessage({
+  type: 'system',
+  subtype: 'task_started',
+  task_id: 'bfg1',
+  tool_use_id: 'toolu_01Bash',
+  description: SECRET,
+  task_type: 'local_bash',
+  is_backgrounded: false,
+});
+record(
+  '(b4a) task_started reports a foreground shell task as backgrounded=false',
+  fgShell?.task?.taskType === 'local_bash' && fgShell.task.backgrounded === false,
+  JSON.stringify(fgShell?.task),
+);
+record(
+  '(b4b) a task_updated that moves a task to the background says backgrounded=true',
+  patchedRunning?.task?.backgrounded === true,
+  JSON.stringify(patchedRunning?.task),
+);
+const noFlag = describeHarnessMessage(taskNotification);
+record(
+  '(b4c) an edge that does not say leaves backgrounded absent (older CLIs)',
+  noFlag?.task !== undefined && !('backgrounded' in noFlag.task),
+  JSON.stringify(noFlag?.task),
+);
+
 const patchedFailed = describeHarnessMessage(taskUpdatedFailed);
 record(
   '(b5) a task_updated that reports a terminal status does close it',

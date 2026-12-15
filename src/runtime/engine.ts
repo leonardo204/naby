@@ -115,6 +115,17 @@ export type ToolSchema = {
   name: string;
   description: string;
   parameters: JsonSchema; // JSON-schema; deliberately carries NO execute
+  /**
+   * KEEP THIS TOOL IN THE PROMPT — never defer it behind tool search.
+   *
+   * Engines that defer tools (the Claude Agent SDK hides MCP tools until the
+   * model searches for them) otherwise leave a naby tool invisible at the very
+   * moment the model needs it, and the model reaches for a visible built-in
+   * instead. Set it only on a tool that REPLACES a built-in the gate refuses —
+   * every always-loaded tool costs prompt on every turn. Engines that do not
+   * defer ignore it.
+   */
+  alwaysLoad?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -370,8 +381,8 @@ export type HarnessTask = {
   agentType?: string;
   /**
    * WHAT KIND OF TASK IT IS, as the backend's own closed-form discriminant:
-   * `local_bash` (a BACKGROUND SHELL JOB — `Bash` with `run_in_background`, or a
-   * foreground one that was later backgrounded), `local_agent` (a `Task`-tool
+   * `local_bash` (a SHELL COMMAND — a background job when `backgrounded` is
+   * true or absent, an ordinary foreground call when it is false), `local_agent` (a `Task`-tool
    * subagent), `local_workflow`, `monitor_mcp`, … (Claude Agent SDK
    * `SDKTaskStartedMessage.task_type`).
    *
@@ -390,6 +401,17 @@ export type HarnessTask = {
   taskType?: string;
   /** The tool call that spawned it, when the backend reports one. */
   toolCallId?: string;
+  /**
+   * WHETHER THE SPAWNING CALL IS STILL WAITING ON IT (`false`) OR HAS RETURNED
+   * AND LEFT IT RUNNING (`true`) — Claude Agent SDK `is_backgrounded`.
+   *
+   * A `local_bash` task is NOT always a background job: newer CLIs register
+   * every shell command as one, foreground included, so it can be moved to the
+   * background later. Reported on `task_started`, and again on a `task_updated`
+   * that moves a foreground task to the background. Absent when the backend did
+   * not say (older CLIs, other task kinds).
+   */
+  backgrounded?: boolean;
   /** Which edge of the lifecycle this event is. */
   phase: 'started' | 'progress' | 'ended';
   /** Terminal status, on `phase:'ended'`. */

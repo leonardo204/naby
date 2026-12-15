@@ -1748,7 +1748,8 @@ export function describeHarnessMessage(
     tool_use_id?: unknown;
     task_type?: unknown;
     subagent_type?: unknown;
-    patch?: { status?: unknown };
+    is_backgrounded?: unknown;
+    patch?: { status?: unknown; is_backgrounded?: unknown };
     compact_metadata?: { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown };
     message?: { content?: unknown };
   };
@@ -1847,6 +1848,15 @@ export function describeHarnessMessage(
     const taskId = typeof m.task_id === 'string' && SAFE_ID.test(m.task_id) ? m.task_id : null;
     const toolCallId =
       typeof m.tool_use_id === 'string' && SAFE_ID.test(m.tool_use_id) ? m.tool_use_id : null;
+    // FOREGROUND OR BACKGROUND. Newer CLIs register EVERY shell command as a
+    // `local_bash` task — a foreground one too, so Ctrl+B can move it to the
+    // background — and say which with `is_backgrounded` (flat on task_started,
+    // inside `patch` when a later task_updated moves it). Without this flag a
+    // plain `git commit` the model waited on was drawn as a background job.
+    // Absent on CLIs that predate it; the consumer then keeps the old reading.
+    const rawBackgrounded =
+      subtype === 'task_updated' ? m.patch?.is_backgrounded : m.is_backgrounded;
+    const backgrounded = typeof rawBackgrounded === 'boolean' ? rawBackgrounded : null;
     const task: HarnessTask | null = taskId
       ? {
           id: taskId,
@@ -1860,6 +1870,7 @@ export function describeHarnessMessage(
           ...(taskType ? { taskType } : {}),
           ...(toolCallId ? { toolCallId } : {}),
           ...(status ? { status } : {}),
+          ...(backgrounded !== null ? { backgrounded } : {}),
         }
       : null;
     return {
@@ -2361,6 +2372,10 @@ export class ClaudeAgentSdkEngine implements Engine {
             isError: !!output.isError,
           };
         },
+        // A tool that replaces a built-in the gate refuses must be visible when
+        // that built-in is: deferred, the model tried `Bash run_in_background`
+        // first, was refused, searched, and only then started the job.
+        ts.alwaysLoad ? { alwaysLoad: true } : undefined,
       ),
     );
 

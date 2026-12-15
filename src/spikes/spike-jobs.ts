@@ -333,6 +333,20 @@ async function main(): Promise<boolean> {
     'claude-agent-sdk-engine.ts: toolSchemas -> sdkTools -> createSdkMcpServer(nabytools)',
   );
 
+  // ALWAYS LOADED. Deferred behind tool search, the job tools were invisible
+  // when the model wanted to background something: it tried the refused
+  // `Bash run_in_background` first, searched, and only then started the job.
+  const jobSchemas = [START_JOB_TOOL_NAME, CHECK_JOB_TOOL_NAME, READ_JOB_OUTPUT_TOOL_NAME].map(
+    (n) => naby.toolSchemas.find((s) => s.name === n),
+  );
+  record(
+    checks,
+    '(h5b) the job tools are marked alwaysLoad, and the SDK engine passes it to tool()',
+    jobSchemas.every((s) => s?.alwaysLoad === true) &&
+      /ts\.alwaysLoad \? \{ alwaysLoad: true \} : undefined/.test(sdkEngineSource),
+    jobSchemas.map((s) => `${s?.name}:${String(s?.alwaysLoad)}`).join(' '),
+  );
+
   const bgResult = await call(naby.executors[START_JOB_TOOL_NAME]!, {
     command: 'sleep 0.4; echo via-tool',
   });

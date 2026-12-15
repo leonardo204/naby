@@ -128,11 +128,18 @@ function fail(message: string): ToolOutput {
 // Schemas
 // ---------------------------------------------------------------------------
 //
+// ALWAYS LOADED. The gate refuses `Bash run_in_background` and names
+// naby_start_job as the replacement, but on the Claude Agent SDK engine our tools
+// sit behind tool search: the model saw only Bash, tried it, was refused,
+// searched, then started the job — one wasted round trip per background job, and
+// a refused launch row in the transcript. Three small schemas are cheaper.
+//
 // Written for the MODEL, and they say WHEN to reach for the tool. The starter's
 // description carries the one fact the model cannot work out for itself: this is
 // the only mechanism by which it is ever given another turn.
 
 export const startJobSchema: ToolSchema = {
+  alwaysLoad: true,
   name: START_JOB_TOOL_NAME,
   description:
     'Start a shell command that keeps running after this conversation turn ends, and returns a job ' +
@@ -152,6 +159,7 @@ export const startJobSchema: ToolSchema = {
 };
 
 export const checkJobSchema: ToolSchema = {
+  alwaysLoad: true,
   name: CHECK_JOB_TOOL_NAME,
   description:
     `Report on a background job started with ${START_JOB_TOOL_NAME}: whether it is still running, ` +
@@ -169,6 +177,7 @@ export const checkJobSchema: ToolSchema = {
 };
 
 export const readJobOutputSchema: ToolSchema = {
+  alwaysLoad: true,
   name: READ_JOB_OUTPUT_TOOL_NAME,
   description:
     "Read the END of a background job's output — the part that says how it went. Use it after " +
