@@ -20,6 +20,10 @@ import type { DecisionPolicy } from './gate.js';
 import type { HarnessScope, PolicyEffect, PolicyRule } from './store/store.js';
 import { ADD_GUARD_TOOL_NAME, REMOVE_GUARD_TOOL_NAME, guardRefusal, type Guard } from './guards.js';
 
+/** The shell's Teams send tool (teams-graph §7). Named here because the policy
+ *  must ask for it whatever the rules say. */
+export const TEAMS_SEND_TOOL_NAME = 'naby_teams_send';
+
 /** The tool name a rule matches against. The gate sees bare names (engine.ts);
  *  kept as a seam so a future change to how MCP names are presented has ONE place
  *  to normalize. Identity today. */
@@ -352,6 +356,18 @@ export function realPolicy(deps: {
       return {
         behavior: 'deny',
         reason: 'Changing the user\'s checks needs their approval, and nobody can be asked in this turn. Tell the user what you would change instead.',
+      };
+    }
+    // Sending a Teams message ALWAYS asks (specs/teams-graph.md §7): it speaks
+    // to other people in the user's name. No rule — not an `allow`, not a
+    // remembered "always" — may send one unseen.
+    // Matched with an MCP prefix too: on the Agent SDK engine naby's own tools
+    // can reach the gate as `mcp__nabytools__<name>`.
+    if (bare === TEAMS_SEND_TOOL_NAME || bare.endsWith(`__${TEAMS_SEND_TOOL_NAME}`)) {
+      if (deps.requestApproval) return deps.requestApproval(call);
+      return {
+        behavior: 'deny',
+        reason: 'Sending a Teams message needs the user\'s approval, and nobody can be asked in this turn. Show the draft to the user instead.',
       };
     }
     // Above the rules for the same kind of reason — see `protectedWriteRefusal`.

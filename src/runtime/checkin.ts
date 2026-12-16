@@ -121,6 +121,9 @@ export const OBSERVATION_RUNTIME_TOOLS: readonly string[] = [
   'naby_todo_add',
   'naby_todo_list',
   'naby_todo_update',
+  // Microsoft Teams reads (teams-graph §5.2): the user's own chats, read-only.
+  'naby_teams_list_chats',
+  'naby_teams_read_chat',
   // naby's own process report (process-factory-principles §4.3) — reads the
   // activity log and renders numbers; nothing changes or leaves.
   'naby_process_report',

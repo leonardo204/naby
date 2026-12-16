@@ -2234,3 +2234,4 @@ export {
 } from './runtime/todo-tools.js';
 export { normalizeTodoDue, compareTodos, TODO_TITLE_MAX } from './runtime/store/store.js';
 export type { Todo, TodoInput, TodoPatch, TodoListOptions, TodoStatus, TodoSourceKind } from './runtime/store/store.js';
+export { TEAMS_SEND_TOOL_NAME } from './runtime/policy.js';
