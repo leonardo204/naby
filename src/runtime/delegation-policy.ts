@@ -148,3 +148,15 @@ export function delegationPolicyFor(
   const clause = hasExplorer ? EXPLORER_CLAUSE : IMPLEMENTER_CLAUSE;
   return `${POLICY_OPENING} ${clause} ${POLICY_CLOSING}${background}`;
 }
+
+/**
+ * KEEP THE USER POSTED WHILE WORKING (2026-12-17). A turn said "I'll check the
+ * code structure first" and then ran 25+ tool calls over several minutes with
+ * nothing else on screen: the user could not tell what it was doing or whether
+ * it was stuck. Claude Code narrates as it goes; this asks for the same. Every
+ * turn, every engine: it is about how naby works, not about delegation.
+ */
+export const PROGRESS_NARRATION_RULE =
+  'Keep the user posted while you work. Before a run of tool calls, say in one short line what you are about to do. ' +
+  'Then, every 5 to 8 tool calls, and whenever you move to a new step or find something that changes the plan, write one or two short lines: what you just learned or did, and what comes next. ' +
+  'Never let several minutes of tool calls pass without a line to the user. Keep these lines brief; the full answer still comes at the end.';

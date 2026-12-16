@@ -1584,6 +1584,7 @@ export {
 export {
   DELEGATION_POLICY,
   delegationPolicyFor,
+  PROGRESS_NARRATION_RULE,
   EXPLORER_SUBAGENT,
   IMPLEMENTER_SUBAGENT,
   type DelegationPolicyOptions,
