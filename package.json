@@ -112,6 +112,8 @@
     "spike:mcp-pool": "tsx src/spikes/spike-mcp-pool.ts",
     "spike:notify": "tsx src/spikes/spike-notify.ts",
     "spike:todos": "tsx src/spikes/spike-todos.ts",
+    "spike:sync-crypto": "tsx src/spikes/spike-sync-crypto.ts",
+    "spike:sync-core": "tsx src/spikes/spike-sync-core.ts",
     "spike:voice": "tsx src/spikes/spike-voice.ts",
     "spike:bg-agent-tools": "tsx src/spikes/spike-bg-agent-tools.ts",
     "spike:mcp-shutdown": "tsx src/spikes/spike-mcp-shutdown.ts",

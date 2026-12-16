@@ -58,6 +58,16 @@ import {
 } from '../memory-tiers.js';
 import type { RollingSummary, RuntimeMessage, TurnStats } from '../engine.js';
 import type { ParticipantProfile } from '../participants.js';
+import {
+  SYNC_META,
+  type SyncItemKind,
+  type SyncMessageRow,
+  type SyncProjectRow,
+  type SyncSessionRow,
+  type SyncStateRow,
+  type SyncStore,
+  type SyncTombstone,
+} from '../sync/store.js';
 import { RECOMMEND_BACKFILL_LIMIT, RECOMMEND_EVERY } from '../participant-recommend.js';
 import type {
   MemoryActorContext,
@@ -420,7 +430,12 @@ function openSilently(path: string): DatabaseSyncType {
 // conversation it worked for, and the session lists leave it out. Column-gated
 // ALTER; the one backfill marks the delegated sessions that already exist, which
 // carry the `[delegated] @` title, with '' ("child, parent unknown").
-export const SCHEMA_VERSION = 25;
+// v26 (device sync, plan-naby 2.1): four additive tables — sync_meta (cursor,
+// epoch), sync_state (what this device last agreed with the server, per item),
+// sync_tombstones (what the USER deleted, to send) and sync_project_map
+// (project common id ↔ this device's folder). IF NOT EXISTS, no backfill. No key
+// material: item ids are computed from local identifiers by the runner.
+export const SCHEMA_VERSION = 26;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -898,6 +913,34 @@ CREATE TABLE IF NOT EXISTS todo_events (
   detail   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_todo_events ON todo_events(todo_id, at);
+-- v26: device sync (src/runtime/sync). No secrets in any of these.
+CREATE TABLE IF NOT EXISTS sync_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_state (
+  item_id   TEXT PRIMARY KEY,   -- server-visible id (HMAC)
+  kind      TEXT NOT NULL,      -- session | chunk | project
+  local_ref TEXT NOT NULL,
+  rev       INTEGER NOT NULL,
+  hash      TEXT NOT NULL,
+  base      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sync_state_ref ON sync_state(kind, local_ref);
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+  kind       TEXT NOT NULL,     -- session | project
+  local_ref  TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, local_ref)
+);
+CREATE TABLE IF NOT EXISTS sync_project_map (
+  common_id TEXT PRIMARY KEY,
+  local_cwd TEXT UNIQUE,        -- NULL = not linked on this device
+  enabled   INTEGER NOT NULL DEFAULT 1,
+  title     TEXT,
+  id_kind   TEXT NOT NULL,      -- git | random
+  chat_only INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 // ---------------------------------------------------------------------------
@@ -1822,7 +1865,7 @@ export type SqliteStoreOptions = {
   path: string;
 };
 
-export class SqliteStore implements Store {
+export class SqliteStore implements Store, SyncStore {
   private readonly db: DatabaseSyncType;
   private closed = false;
 
@@ -5384,6 +5427,281 @@ export class SqliteStore implements Store {
       actor: (r.actor === 'naby' || r.actor === 'teams' ? r.actor : 'user') as TodoActor,
       ...(r.detail ? { detail: r.detail } : {}),
     }));
+  }
+
+  // -- device sync (SyncStore, schema v26) ---------------------------------
+
+  syncTransaction<T>(fn: () => T): T {
+    this.assertOpen();
+    this.db.exec('BEGIN');
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  syncGetMeta(key: string): string | undefined {
+    this.assertOpen();
+    const row = this.db.prepare('SELECT value FROM sync_meta WHERE key = ?').get(key) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  syncSetMeta(key: string, value: string | undefined): void {
+    this.assertOpen();
+    if (value === undefined) this.db.prepare('DELETE FROM sync_meta WHERE key = ?').run(key);
+    else
+      this.db
+        .prepare('INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run(key, value);
+  }
+
+  private syncStateFromRow(r: { item_id: string; kind: string; local_ref: string; rev: number; hash: string; base: string | null }): SyncStateRow {
+    return {
+      itemId: r.item_id,
+      kind: r.kind as SyncItemKind,
+      localRef: r.local_ref,
+      rev: Number(r.rev),
+      hash: r.hash,
+      ...(r.base !== null && r.base !== undefined ? { base: r.base } : {}),
+    };
+  }
+
+  syncGetState(itemId: string): SyncStateRow | undefined {
+    this.assertOpen();
+    const r = this.db.prepare('SELECT * FROM sync_state WHERE item_id = ?').get(itemId) as Parameters<SqliteStore['syncStateFromRow']>[0] | undefined;
+    return r ? this.syncStateFromRow(r) : undefined;
+  }
+
+  syncGetStateByRef(kind: SyncItemKind, localRef: string): SyncStateRow | undefined {
+    this.assertOpen();
+    const r = this.db.prepare('SELECT * FROM sync_state WHERE kind = ? AND local_ref = ?').get(kind, localRef) as
+      | Parameters<SqliteStore['syncStateFromRow']>[0]
+      | undefined;
+    return r ? this.syncStateFromRow(r) : undefined;
+  }
+
+  syncListState(kind: SyncItemKind): SyncStateRow[] {
+    this.assertOpen();
+    return (this.db.prepare('SELECT * FROM sync_state WHERE kind = ?').all(kind) as Parameters<SqliteStore['syncStateFromRow']>[0][]).map(
+      (r) => this.syncStateFromRow(r),
+    );
+  }
+
+  syncPutState(row: SyncStateRow): void {
+    this.assertOpen();
+    this.db
+      .prepare(
+        `INSERT INTO sync_state (item_id, kind, local_ref, rev, hash, base) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET kind = excluded.kind, local_ref = excluded.local_ref,
+           rev = excluded.rev, hash = excluded.hash, base = excluded.base`,
+      )
+      .run(row.itemId, row.kind, row.localRef, row.rev, row.hash, row.base ?? null);
+  }
+
+  syncDeleteState(itemId: string): void {
+    this.assertOpen();
+    this.db.prepare('DELETE FROM sync_state WHERE item_id = ?').run(itemId);
+  }
+
+  syncResetState(): void {
+    this.assertOpen();
+    this.db.exec('DELETE FROM sync_state');
+  }
+
+  syncListTombstones(): SyncTombstone[] {
+    this.assertOpen();
+    return (this.db.prepare('SELECT kind, local_ref, deleted_at FROM sync_tombstones').all() as {
+      kind: string;
+      local_ref: string;
+      deleted_at: number;
+    }[]).map((r) => ({ kind: r.kind as SyncTombstone['kind'], localRef: r.local_ref, deletedAt: Number(r.deleted_at) }));
+  }
+
+  syncAddTombstone(t: SyncTombstone): void {
+    this.assertOpen();
+    this.db
+      .prepare('INSERT OR REPLACE INTO sync_tombstones (kind, local_ref, deleted_at) VALUES (?, ?, ?)')
+      .run(t.kind, t.localRef, t.deletedAt);
+  }
+
+  syncClearTombstone(kind: SyncTombstone['kind'], localRef: string): void {
+    this.assertOpen();
+    this.db.prepare('DELETE FROM sync_tombstones WHERE kind = ? AND local_ref = ?').run(kind, localRef);
+  }
+
+  syncListProjects(): SyncProjectRow[] {
+    this.assertOpen();
+    return (this.db.prepare('SELECT * FROM sync_project_map').all() as {
+      common_id: string;
+      local_cwd: string | null;
+      enabled: number;
+      title: string | null;
+      id_kind: string;
+      chat_only: number;
+    }[]).map((r) => ({
+      commonId: r.common_id,
+      ...(r.local_cwd ? { localCwd: r.local_cwd } : {}),
+      enabled: Number(r.enabled) !== 0,
+      ...(r.title ? { title: r.title } : {}),
+      idKind: r.id_kind === 'git' ? 'git' : 'random',
+      chatOnly: Number(r.chat_only) !== 0,
+    }));
+  }
+
+  syncPutProject(row: SyncProjectRow): void {
+    this.assertOpen();
+    this.db
+      .prepare(
+        `INSERT INTO sync_project_map (common_id, local_cwd, enabled, title, id_kind, chat_only) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(common_id) DO UPDATE SET local_cwd = excluded.local_cwd, enabled = excluded.enabled,
+           title = excluded.title, id_kind = excluded.id_kind, chat_only = excluded.chat_only`,
+      )
+      .run(row.commonId, row.localCwd ?? null, row.enabled ? 1 : 0, row.title ?? null, row.idKind, row.chatOnly ? 1 : 0);
+  }
+
+  private syncSessionFromRow(r: SessionRow & { rolling_summary?: string | null; rolling_summary_upto?: number | null }): SyncSessionRow {
+    const ref = toSessionRef(r);
+    const refl = this.db.prepare('SELECT last_seq, reflected_at FROM reflection_state WHERE session_id = ?').get(r.session_id) as
+      | { last_seq: number; reflected_at: number }
+      | undefined;
+    return {
+      sessionId: ref.sessionId,
+      providerId: ref.providerId,
+      ...(ref.title !== undefined ? { title: ref.title } : {}),
+      createdAt: ref.createdAt,
+      lastUsedAt: ref.lastUsedAt,
+      ...(ref.cwd !== undefined ? { cwd: ref.cwd } : {}),
+      pinned: ref.pinned === true,
+      ...(ref.pinnedAt !== undefined ? { pinnedAt: ref.pinnedAt } : {}),
+      noLearn: ref.noLearn === true,
+      fastGrowth: ref.fastGrowth === true,
+      ...(ref.handoff !== undefined ? { handoff: ref.handoff } : {}),
+      ...(r.rolling_summary ? { rollingSummary: r.rolling_summary } : {}),
+      ...(r.rolling_summary_upto !== null && r.rolling_summary_upto !== undefined ? { rollingSummaryUpto: Number(r.rolling_summary_upto) } : {}),
+      ...(ref.parentSessionId !== undefined ? { parentSessionId: ref.parentSessionId } : {}),
+      ...(refl ? { reflection: { lastSeq: Number(refl.last_seq), reflectedAt: Number(refl.reflected_at) } } : {}),
+    };
+  }
+
+  syncListSessions(): SyncSessionRow[] {
+    this.assertOpen();
+    return (this.db.prepare('SELECT * FROM sessions ORDER BY last_used_at DESC').all() as SessionRow[]).map((r) =>
+      this.syncSessionFromRow(r),
+    );
+  }
+
+  syncReadSession(sessionId: string): SyncSessionRow | undefined {
+    this.assertOpen();
+    const r = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as SessionRow | undefined;
+    return r ? this.syncSessionFromRow(r) : undefined;
+  }
+
+  syncWriteSession(row: SyncSessionRow): void {
+    this.assertOpen();
+    this.db
+      .prepare(
+        `INSERT INTO sessions (session_id, provider_id, title, created_at, last_used_at, cwd, pinned, pinned_at,
+           no_learn, fast_growth, handoff, rolling_summary, rolling_summary_upto, parent_session_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET provider_id = excluded.provider_id, title = excluded.title,
+           created_at = excluded.created_at, last_used_at = excluded.last_used_at, cwd = excluded.cwd,
+           pinned = excluded.pinned, pinned_at = excluded.pinned_at, no_learn = excluded.no_learn,
+           fast_growth = excluded.fast_growth, handoff = excluded.handoff, rolling_summary = excluded.rolling_summary,
+           rolling_summary_upto = excluded.rolling_summary_upto, parent_session_id = excluded.parent_session_id`,
+      )
+      .run(
+        row.sessionId,
+        row.providerId,
+        row.title ?? null,
+        row.createdAt,
+        row.lastUsedAt,
+        row.cwd ?? null,
+        row.pinned ? 1 : 0,
+        row.pinnedAt ?? null,
+        row.noLearn ? 1 : 0,
+        row.fastGrowth ? 1 : 0,
+        row.handoff ?? null,
+        row.rollingSummary ?? null,
+        row.rollingSummaryUpto ?? null,
+        row.parentSessionId ?? null,
+      );
+    if (row.reflection) {
+      // Learning only moves forward: never rewind what this device reflected on.
+      this.db
+        .prepare(
+          `INSERT INTO reflection_state (session_id, last_seq, reflected_at) VALUES (?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             last_seq = MAX(reflection_state.last_seq, excluded.last_seq),
+             reflected_at = MAX(reflection_state.reflected_at, excluded.reflected_at)`,
+        )
+        .run(row.sessionId, row.reflection.lastSeq, row.reflection.reflectedAt);
+    }
+  }
+
+  syncReadMessages(sessionId: string, fromSeq = 0): SyncMessageRow[] {
+    this.assertOpen();
+    return (this.db
+      .prepare('SELECT seq, role, payload FROM messages WHERE session_id = ? AND seq >= ? ORDER BY seq ASC')
+      .all(sessionId, fromSeq) as { seq: number; role: string; payload: string }[]).map((r) => ({
+      seq: Number(r.seq),
+      role: r.role,
+      payload: r.payload,
+    }));
+  }
+
+  syncMessageTail(sessionId: string): { count: number; lastSeq: number } {
+    this.assertOpen();
+    const r = this.db.prepare('SELECT count(*) AS n, COALESCE(MAX(seq), -1) AS m FROM messages WHERE session_id = ?').get(sessionId) as
+      | { n: number; m: number }
+      | undefined;
+    return { count: Number(r?.n ?? 0), lastSeq: Number(r?.m ?? -1) };
+  }
+
+  syncInsertMessages(sessionId: string, rows: readonly SyncMessageRow[]): void {
+    this.assertOpen();
+    const ins = this.db.prepare('INSERT INTO messages (session_id, seq, role, payload) VALUES (?, ?, ?, ?)');
+    for (const r of rows) ins.run(sessionId, r.seq, r.role, r.payload);
+  }
+
+  syncTruncateMessages(sessionId: string, fromSeq: number): void {
+    this.assertOpen();
+    this.db.prepare('DELETE FROM messages WHERE session_id = ? AND seq >= ?').run(sessionId, fromSeq);
+  }
+
+  syncDeleteSessionFromRemote(sessionId: string): void {
+    this.deleteSession(sessionId);
+  }
+
+  syncClearResume(sessionId: string): void {
+    this.assertOpen();
+    this.db
+      .prepare("DELETE FROM settings WHERE key = ? OR key LIKE ? ESCAPE '\\'")
+      .run(`engine.resume.${sessionId}`, `engine.resume.${sessionId.replace(/[\\%_]/g, (c) => `\\${c}`)}:%`);
+  }
+
+  syncRelinkSessions(fromCwd: string, toCwd: string): void {
+    this.assertOpen();
+    this.db.prepare('UPDATE sessions SET cwd = ? WHERE cwd = ?').run(toCwd, fromCwd);
+  }
+
+  /**
+   * The USER deleted a conversation (the session list's delete, the popup's
+   * discard) — not a rollback, not a remote delete. Recorded as a tombstone in
+   * the same transaction once deletes travel (`sync_meta.deletes = 'on'`), so a
+   * crash cannot leave a deletion that is never sent, or one sent for a session
+   * still here.
+   */
+  deleteSessionByUser(sessionId: string): void {
+    this.syncTransaction(() => {
+      this.deleteSession(sessionId);
+      if (this.syncGetMeta(SYNC_META.deletes) === 'on') {
+        this.syncAddTombstone({ kind: 'session', localRef: sessionId, deletedAt: Date.now() });
+      }
+    });
   }
 
   // -- lifecycle -----------------------------------------------------------

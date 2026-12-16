@@ -339,6 +339,11 @@ export class MemoryStore implements Store {
     return { ...s.ref };
   }
 
+  deleteSessionByUser(sessionId: string): void {
+    // No device sync on the in-memory driver.
+    this.deleteSession(sessionId);
+  }
+
   deleteSession(sessionId: string): void {
     this.sessions.delete(sessionId);
     // The rolling summary describes messages that just went, so it goes too — the

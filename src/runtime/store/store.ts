@@ -1711,6 +1711,12 @@ export interface Store {
    * revert. */
   deleteSession(sessionId: string): void;
 
+  /** The USER deleting a conversation (session list delete, popup discard).
+   *  Same as `deleteSession`, plus — on a durable store with device sync's
+   *  deletes turned on — a tombstone in the same transaction, so the deletion
+   *  reaches the other devices. Rollbacks and remote deletes use `deleteSession`. */
+  deleteSessionByUser(sessionId: string): void;
+
   // -- messages ------------------------------------------------------------
 
   /** Append one message to the session's transcript. Append order is the replay

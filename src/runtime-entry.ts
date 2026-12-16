@@ -2237,3 +2237,8 @@ export { normalizeTodoDue, compareTodos, TODO_TITLE_MAX } from './runtime/store/
 export type { Todo, TodoInput, TodoPatch, TodoListOptions, TodoStatus, TodoSourceKind, TodoActor, TodoEvent, TodoEventKind } from './runtime/store/store.js';
 export { TEAMS_SEND_TOOL_NAME } from './runtime/policy.js';
 export { subagentUnitRefusal, SUBAGENT_UNIT_MAX_CALLS, SUBAGENT_UNIT_MAX_MS, type SubagentBudgetState } from './runtime/subagent-budget.js';
+
+// Device sync (plan-naby 2.1, skill-hub-sync): the provider-independent core —
+// crypto, item codec, project common ids, merge rules, the v1 API client, the
+// runner, and the in-memory fake of the contract for development and tests.
+export * as sync from './runtime/sync/index.js';

@@ -33,8 +33,8 @@ const dir = mkdtempSync(join(tmpdir(), 'naby-spike-todos-'));
   const { todo } = reopened.addTodo({ title: 'after migration' });
   const ver = (new DatabaseSync(path).prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   record(
-    '(m1) v22 -> v24: todos and todo_events created, old settings survive, version stamped',
-    SCHEMA_VERSION === 24 && ver === 24 && reopened.getSetting('keep.me') === 'yes' && todo.title === 'after migration',
+    '(m1) v22 -> current: todos and todo_events created, old settings survive, version stamped',
+    SCHEMA_VERSION >= 24 && ver === SCHEMA_VERSION && reopened.getSetting('keep.me') === 'yes' && todo.title === 'after migration',
     `version=${ver} setting=${reopened.getSetting('keep.me')}`,
   );
   reopened.close();
