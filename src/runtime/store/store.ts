@@ -27,6 +27,12 @@ import type { ParticipantProfile } from '../participants.js';
 // Session index (contract §6)
 // ---------------------------------------------------------------------------
 
+/** A child session (a nested run's own transcript), not a user conversation.
+ *  Session lists leave these out; see `SessionRef.parentSessionId`. */
+export function isChildSession(ref: Pick<SessionRef, 'parentSessionId'>): boolean {
+  return ref.parentSessionId !== undefined;
+}
+
 export type SessionRef = {
   /** UUID we mint. The ONLY key for messages and memory. */
   sessionId: string;
@@ -86,6 +92,18 @@ export type SessionRef = {
    * discount a record the user actually earned.
    */
   fastGrowth?: boolean;
+  /**
+   * THE CONVERSATION THIS SESSION WORKS FOR (v25). Present = a CHILD session: a
+   * nested run (the Agent tool, a background task, an independent check, a review
+   * loop) that naby opened to do one piece of work for another conversation. Its
+   * transcript is kept, it can still be opened by id, but it is machinery, not a
+   * conversation the user had, so the session lists leave it out.
+   *
+   * The value is the parent's session id. An EMPTY STRING means "child, parent
+   * unknown": a delegated session created before v25, recognised by its title when
+   * the column arrived. Absent = an ordinary conversation.
+   */
+  parentSessionId?: string;
   /**
    * THE HANDOFF THIS SESSION WAS OPENED WITH (session-context-management §2.2).
    *
@@ -1668,8 +1686,9 @@ export interface Store {
   /** Mint a new session. `providerId` records the provider expected to answer
    * first; it is a hint and may change on any later turn. `cwd`, when supplied,
    * links the new session to an owning project — a LINK, not a key (§6 keying
-   * invariant); it is optional so existing callers are unaffected. */
-  createSession(providerId: string, title?: string, cwd?: string): SessionRef;
+   * invariant); it is optional so existing callers are unaffected.
+   * `opts.parentSessionId` marks a child session (see `SessionRef.parentSessionId`). */
+  createSession(providerId: string, title?: string, cwd?: string, opts?: { parentSessionId?: string }): SessionRef;
 
   getSession(sessionId: string): SessionRef | undefined;
 

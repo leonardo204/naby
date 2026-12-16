@@ -308,10 +308,11 @@ export class MemoryStore implements Store {
 
   // -- sessions ------------------------------------------------------------
 
-  createSession(providerId: string, title?: string, cwd?: string): SessionRef {
+  createSession(providerId: string, title?: string, cwd?: string, opts?: { parentSessionId?: string }): SessionRef {
     const sessionId = mintSessionId();
     const s = this.state(sessionId, providerId);
     if (title !== undefined) s.ref.title = title;
+    if (opts?.parentSessionId !== undefined) s.ref.parentSessionId = opts.parentSessionId;
     // cwd is the owning-project LINK, not a key: it does not change how
     // messages/memory/usage are stored (still under this session id only).
     if (cwd !== undefined) s.ref.cwd = cwd;

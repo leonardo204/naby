@@ -415,7 +415,12 @@ function openSilently(path: string): DatabaseSyncType {
 // (agent_id, at) SQLite walked every row of the agent (60k autonomous rows on a
 // real DB) and sorted them to return 200 check-ins; the "/" palette pays this
 // for every open composer on window focus. An index only, IF NOT EXISTS.
-export const SCHEMA_VERSION = 24;
+// v25 (child sessions): `sessions.parent_session_id`. A nested run's session
+// (Agent tool, background task, independent check, review loop) names the
+// conversation it worked for, and the session lists leave it out. Column-gated
+// ALTER; the one backfill marks the delegated sessions that already exist, which
+// carry the `[delegated] @` title, with '' ("child, parent unknown").
+export const SCHEMA_VERSION = 25;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -432,7 +437,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   fast_growth  INTEGER NOT NULL DEFAULT 0,    -- v11: 1 = fast-growth session; its check-ins are drills
   handoff      TEXT,                          -- v13: previous session's handoff summary; NULL = not continued from one
   rolling_summary      TEXT,                  -- v13: what the older turns of THIS session were folded into
-  rolling_summary_upto INTEGER                -- v13: how many leading messages that summary covers
+  rolling_summary_upto INTEGER,               -- v13: how many leading messages that summary covers
+  parent_session_id    TEXT                   -- v25: child session's parent; '' = unknown; NULL = a conversation
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -923,6 +929,8 @@ type SessionRow = {
   // v13 (session-context-management §2.2). The previous session's handoff summary.
   // NULL = this session was not continued from another one.
   handoff?: string | null;
+  // v25. The parent conversation of a child session; '' = parent unknown.
+  parent_session_id?: string | null;
 };
 
 function toSessionRef(row: SessionRow): SessionRef {
@@ -962,6 +970,10 @@ function toSessionRef(row: SessionRow): SessionRef {
     ref.handoff = row.handoff;
   }
   if (row.status !== null && row.status !== undefined) ref.status = row.status;
+  // v25. Surfaced only on a child session, like the flags above.
+  if (row.parent_session_id !== null && row.parent_session_id !== undefined) {
+    ref.parentSessionId = row.parent_session_id;
+  }
   return ref;
 }
 
@@ -1913,6 +1925,15 @@ export class SqliteStore implements Store {
         }
       }
     }
+
+    // v?->v25 (child sessions). Column-gated like every ALTER above. The backfill
+    // runs only in the same step that adds the column, so it happens once: a
+    // session titled by `delegatedSessionTitle` before v25 is a child whose parent
+    // was never recorded, and '' says exactly that.
+    if (sessionCols.length > 0 && !sessionCols.some((c) => c.name === 'parent_session_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN parent_session_id TEXT');
+      this.db.exec("UPDATE sessions SET parent_session_id = '' WHERE title LIKE '[delegated] @%'");
+    }
     const memoryCols = this.db.prepare('PRAGMA table_info(memory_items)').all() as {
       name: string;
     }[];
@@ -2104,7 +2125,7 @@ export class SqliteStore implements Store {
 
   // -- sessions ------------------------------------------------------------
 
-  createSession(providerId: string, title?: string, cwd?: string): SessionRef {
+  createSession(providerId: string, title?: string, cwd?: string, opts?: { parentSessionId?: string }): SessionRef {
     this.assertOpen();
     const now = Date.now();
     const ref: SessionRef = {
@@ -2117,12 +2138,14 @@ export class SqliteStore implements Store {
     // cwd is the owning-project LINK, not a key: recording it here never
     // changes how messages/memory/usage are keyed (still session id only).
     if (cwd !== undefined) ref.cwd = cwd;
+    const parent = opts?.parentSessionId;
+    if (parent !== undefined) ref.parentSessionId = parent;
     this.db
       .prepare(
-        `INSERT INTO sessions (session_id, provider_id, title, created_at, last_used_at, cwd)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (session_id, provider_id, title, created_at, last_used_at, cwd, parent_session_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(ref.sessionId, providerId, title ?? null, now, now, cwd ?? null);
+      .run(ref.sessionId, providerId, title ?? null, now, now, cwd ?? null, parent ?? null);
     return ref;
   }
 

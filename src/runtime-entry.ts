@@ -376,7 +376,7 @@ export {
 // it constructs is its own choice. SqliteStore is the durable one — note that
 // `node:sqlite` is experimental and its availability inside Electron is still
 // to be verified in F1-02/SPIKE-04 (see sqlite-store.ts).
-export { isMcpEntryActive } from './runtime/store/store.js';
+export { isChildSession, isMcpEntryActive } from './runtime/store/store.js';
 export type {
   McpEntry,
   McpStatus,
