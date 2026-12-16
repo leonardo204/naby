@@ -126,6 +126,7 @@ export function makeTodoAdd(opts: TodoToolOptions): Executor {
     if (dueRaw && !due) return { content: `"${dueRaw}" is not a date. Use YYYY-MM-DD.`, isError: true };
     const source = parseTodoSource(rec.source);
     const { todo, created } = opts.store.addTodo({
+      actor: 'naby',
       title,
       ...(typeof rec.note === 'string' && rec.note.trim() ? { note: rec.note } : {}),
       ...(due ? { dueAt: due } : {}),
@@ -178,6 +179,7 @@ export function makeTodoUpdate(opts: TodoToolOptions): Executor {
     const status: TodoStatus | undefined =
       rec.status === 'open' || rec.status === 'done' || rec.status === 'dropped' ? rec.status : undefined;
     const todo = opts.store.updateTodo(id, {
+      actor: 'naby',
       ...(status ? { status } : {}),
       ...(typeof rec.title === 'string' && rec.title.trim() ? { title: rec.title } : {}),
       ...(typeof rec.note === 'string' ? { note: rec.note.trim() ? rec.note : null } : {}),

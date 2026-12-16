@@ -801,6 +801,10 @@ export type RoutePromptInput = {
   inSession: { name: string; description: string }[];
   /** Registered participants NOT in the session. Shown only when proposals are on. */
   registeredOutside: { name: string; description: string }[];
+  /** What naby itself can do this turn with its own tools (2026-12-16: a Teams
+   *  request went to a browser participant because the router did not know naby
+   *  reads Teams directly). Trusted: written by naby, not by participants. */
+  hostAbilities?: string[];
   /** The round's progress so far (§8.15 R11.2): one line per speech, oldest
    *  first — `RoundLedger.summaryLines()`. Shown so naby does not hand out work
    *  already done. Replaces the 0.6 speech / round-trip counters (R3.5). */
@@ -868,6 +872,13 @@ export function routePrompt(input: RoutePromptInput): string {
   if (input.inSession.length === 0) lines.push('(none)');
   for (const p of input.inSession) lines.push(`- @${p.name}: ${untrusted(p.description || '(no description)', 300)}`);
   lines.push(`</${UNTRUSTED_DESCRIPTIONS}>`);
+  if (input.hostAbilities && input.hostAbilities.length > 0) {
+    lines.push('', '## What you (naby) can do yourself, with your own tools');
+    for (const a of input.hostAbilities) lines.push(`- ${a}`);
+    lines.push(
+      'When one of these covers the request, choose "answer" and do it yourself — do not delegate it to a participant, and never send it to a browser agent to do through a web page.',
+    );
+  }
   if (outside.length > 0) {
     lines.push(
       '',

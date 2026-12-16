@@ -33,8 +33,8 @@ const dir = mkdtempSync(join(tmpdir(), 'naby-spike-todos-'));
   const { todo } = reopened.addTodo({ title: 'after migration' });
   const ver = (new DatabaseSync(path).prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   record(
-    '(m1) v22 -> v23: todos table created, old settings survive, version stamped',
-    SCHEMA_VERSION === 23 && ver === 23 && reopened.getSetting('keep.me') === 'yes' && todo.title === 'after migration',
+    '(m1) v22 -> v24: todos and todo_events created, old settings survive, version stamped',
+    SCHEMA_VERSION === 24 && ver === 24 && reopened.getSetting('keep.me') === 'yes' && todo.title === 'after migration',
     `version=${ver} setting=${reopened.getSetting('keep.me')}`,
   );
   reopened.close();
@@ -77,6 +77,19 @@ function exercise(label: string, store: Store): void {
   );
   const cleared = store.updateTodo(a.todo.id, { dueAt: null });
   record(`(${label}5) null clears a due date`, cleared?.dueAt === undefined, `due=${cleared?.dueAt}`);
+  // History: every change is a line, kept after deletion.
+  const h = store.addTodo({ title: 'hist', actor: 'teams' }).todo;
+  store.updateTodo(h.id, { title: 'hist 2', actor: 'naby' });
+  store.updateTodo(h.id, { dueAt: '2026-12-20' });
+  store.updateTodo(h.id, { status: 'done' });
+  store.updateTodo(h.id, { status: 'open' });
+  store.deleteTodo(h.id);
+  const kinds = store.listTodoEvents(h.id).map((e) => `${e.kind}:${e.actor}`);
+  record(
+    `(${label}6) a todo keeps its history — created, edited, due, done, reopened, deleted — with who did it`,
+    kinds.join(',') === 'created:teams,edited:naby,due:user,done:user,reopened:user,deleted:user',
+    kinds.join(','),
+  );
 }
 const sqlite = new SqliteStore({ path: join(dir, 'app.db') });
 exercise('s', sqlite);

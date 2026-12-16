@@ -2,7 +2,7 @@
 id: multi-agent-chat
 title: 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자 (요구사항 검토 리포트)
 type: design
-version: 0.11.2
+version: 0.11.3
 status: review
 scope: 한 대화 세션에 나비 외의 대화형 에이전트(참가자)를 여럿 두는 기능. 나비가 기본 참가자이자 관리자다. 사용자의 질의를 나비가 확인해 참가자에게 위임하고, 위임받은 참가자가 채팅에 직접 답한다. 에이전트 간 대화는 나비와 참가자 사이로 한정한다. 참가자 명세(지식·지시·가드레일·외부 자원·스킬), 사용자 추가와 외부 정의 가져오기·변환, 다중 참가자 대화의 UI/UX와 관리를 다룬다. §1~§6은 요구사항과 결정(2026-10-16 승인), §8은 설계다. 가져오기 어댑터는 agent-import-adapters, 룩앤필은 shell-look-and-feel이 맡는다. 나비의 학습·신뢰 지표는 persona-agent와 butterfly-trust-meter가, 단일 에이전트 내보내기·가져오기 형식은 agent-export가 그대로 맡는다.
 related: [agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments, agy-subagent, mobile-ui, naby-speed-and-delegation]
@@ -801,6 +801,7 @@ CREATE TABLE participant_recommendation_cursor (
 
 ## 변경 이력
 
+- 0.11.3 (2026-12-16) — 라우팅에 나비 자신의 능력(`hostAbilities`)을 알리고, 나비의 일로 정해진 요청(`hostOwns`, 예: Teams 요청)은 라우팅 없이 나비가 답한다. 사용자 `@멘션`은 여전히 우선한다(teams-graph R-S14).
 - 0.11.2 (2026-12-16) — R3.11에 한 줄 마무리(`participants.quickWrapup`, 기본 켜짐)를 더했다. 근거는 naby-speed-and-delegation §1의 측정이다.
 - 0.11.0 (2026-12-09) — 사용자 결정: 참가자도 SDK 서브에이전트(`Agent`·`Task`)를 써서 일을 병렬로 나눌 수 있다(§8.9). 서브에이전트의 도구 호출은 참가자의 게이트를 거치고, 백그라운드 실행은 거부하며, 발언 하나에 6개까지다. `naby_delegate`는 계속 나비만 쓴다.
 - 0.10.1 (2026-12-04) — 사용자 보고 반영. 고정 참가자는 기존 세션을 열 때도 들어온다(R12.2, 그 세션에서 뺀 참가자는 제외). 기존 세션을 여는 탭에서 고정 미리 보기가 잠깐 보였다 바뀌던 것을 고쳤다(R12.3). 참가자 추천 초안은 앱 언어로 쓴다(R9.8).

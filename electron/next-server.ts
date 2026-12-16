@@ -63,7 +63,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { pathToFileURL } from 'node:url';
@@ -780,6 +780,10 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
   });
 
   await app.prepare();
+  // The build this server is serving, pushed to every screen (global-state
+  // `buildId`). A remote tab left open across an app update sees it change and
+  // reloads instead of sitting on a white page asking for chunks that are gone.
+  publishBuildId(join(shellDir, dev ? '.next' : '.next-prod', 'BUILD_ID'));
 
   handle = app.getRequestHandler();
   upgrade = app.getUpgradeHandler();
@@ -909,4 +913,14 @@ export async function startEmbeddedNextServer(opts: StartOptions): Promise<Embed
       });
     },
   };
+}
+
+/** Read the Next build id and put it where the global-state handler reads it. */
+function publishBuildId(file: string): void {
+  try {
+    const id = readFileSync(file, 'utf8').trim();
+    if (id) (globalThis as { __nabyBuildId?: string }).__nabyBuildId = id;
+  } catch {
+    /* no build id: screens simply never see one change */
+  }
 }

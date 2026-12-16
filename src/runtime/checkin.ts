@@ -128,6 +128,7 @@ export const OBSERVATION_RUNTIME_TOOLS: readonly string[] = [
   'naby_teams_read_channel',
   'naby_teams_search',
   'naby_teams_note',
+  'naby_teams_digest',
   // naby's own process report (process-factory-principles §4.3) — reads the
   // activity log and renders numbers; nothing changes or leaves.
   'naby_process_report',

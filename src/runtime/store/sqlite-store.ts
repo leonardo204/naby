@@ -40,7 +40,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) lives with the type so both
 // drivers reset corroboration on exactly the same edits.
-import { compareTodos, isEmptyDraft, normalizeTodoDue, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
+import { compareTodos, isEmptyDraft, normalizeTodoDue, todoChangeEvents, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model in
 // memory-hygiene, so the SQL that raises strength and the predicate that reads it
@@ -132,6 +132,9 @@ import type {
   Store,
   TrustTier,
   UsageRecord,
+  TodoActor,
+  TodoEvent,
+  TodoEventKind,
   Todo,
   TodoInput,
   TodoListOptions,
@@ -412,7 +415,7 @@ function openSilently(path: string): DatabaseSyncType {
 // (agent_id, at) SQLite walked every row of the agent (60k autonomous rows on a
 // real DB) and sorted them to return 200 check-ins; the "/" palette pays this
 // for every open composer on window focus. An index only, IF NOT EXISTS.
-export const SCHEMA_VERSION = 23;
+export const SCHEMA_VERSION = 24;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -879,6 +882,16 @@ CREATE TABLE IF NOT EXISTS todos (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_todos_source ON todos(source_kind, source_ref)
   WHERE source_ref IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_todos_status ON todos(status, due_at);
+-- v24: a todo's history (created / edited / due / done / reopened / dropped /
+-- deleted), kept after the todo itself is deleted.
+CREATE TABLE IF NOT EXISTS todo_events (
+  todo_id  TEXT NOT NULL,
+  at       INTEGER NOT NULL,
+  kind     TEXT NOT NULL,
+  actor    TEXT NOT NULL,
+  detail   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_todo_events ON todo_events(todo_id, at);
 `;
 
 // ---------------------------------------------------------------------------
@@ -5296,6 +5309,7 @@ export class SqliteStore implements Store {
          VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, NULL)`,
       )
       .run(id, title, note, normalizeTodoDue(input.dueAt) ?? null, kind, ref ?? null, input.projectCwd ?? null, now, now);
+    this.putTodoEvent({ todoId: id, at: now, kind: 'created', actor: input.actor ?? 'user', detail: title });
     return { todo: this.getTodo(id)!, created: true };
   }
 
@@ -5317,12 +5331,36 @@ export class SqliteStore implements Store {
         'UPDATE todos SET title = ?, note = ?, status = ?, due_at = ?, project_cwd = ?, updated_at = ?, done_at = ? WHERE id = ?',
       )
       .run(title, note, status, due, cwd, now, doneAt, id);
-    return this.getTodo(id);
+    const after = this.getTodo(id)!;
+    for (const e of todoChangeEvents(cur, after, patch.actor ?? 'user', now)) this.putTodoEvent(e);
+    return after;
   }
 
-  deleteTodo(id: string): boolean {
+  deleteTodo(id: string, actor: TodoActor = 'user'): boolean {
     this.assertOpen();
-    return Number(this.db.prepare('DELETE FROM todos WHERE id = ?').run(id).changes) > 0;
+    const cur = this.getTodo(id);
+    const gone = Number(this.db.prepare('DELETE FROM todos WHERE id = ?').run(id).changes) > 0;
+    if (gone) this.putTodoEvent({ todoId: id, at: Date.now(), kind: 'deleted', actor, ...(cur ? { detail: cur.title } : {}) });
+    return gone;
+  }
+
+  private putTodoEvent(e: TodoEvent): void {
+    this.db
+      .prepare('INSERT INTO todo_events (todo_id, at, kind, actor, detail) VALUES (?, ?, ?, ?, ?)')
+      .run(e.todoId, e.at, e.kind, e.actor, e.detail ?? null);
+  }
+
+  listTodoEvents(todoId: string): TodoEvent[] {
+    this.assertOpen();
+    return (this.db
+      .prepare('SELECT todo_id, at, kind, actor, detail FROM todo_events WHERE todo_id = ? ORDER BY at, rowid')
+      .all(todoId) as { todo_id: string; at: number; kind: string; actor: string; detail: string | null }[]).map((r) => ({
+      todoId: r.todo_id,
+      at: Number(r.at),
+      kind: r.kind as TodoEventKind,
+      actor: (r.actor === 'naby' || r.actor === 'teams' ? r.actor : 'user') as TodoActor,
+      ...(r.detail ? { detail: r.detail } : {}),
+    }));
   }
 
   // -- lifecycle -----------------------------------------------------------

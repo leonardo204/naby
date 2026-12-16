@@ -19,7 +19,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) and the search-fold rule
 // (P3-M10 §4) live with the type so both drivers answer them identically.
-import { compareTodos, isEmptyDraft, memoryMatchesSearch, normalizeTodoDue, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
+import { compareTodos, isEmptyDraft, memoryMatchesSearch, normalizeTodoDue, todoChangeEvents, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model, so
 // the two drivers cannot cap rehearsal at different numbers.
@@ -92,6 +92,8 @@ import type {
   Store,
   TrustTier,
   UsageRecord,
+  TodoActor,
+  TodoEvent,
   Todo,
   TodoInput,
   TodoListOptions,
@@ -2364,6 +2366,7 @@ export class MemoryStore implements Store {
       updatedAt: now,
     };
     this.todos.set(todo.id, todo);
+    this.todoEvents.push({ todoId: todo.id, at: now, kind: 'created', actor: input.actor ?? 'user', detail: title });
     return { todo: { ...todo }, created: true };
   }
 
@@ -2393,11 +2396,21 @@ export class MemoryStore implements Store {
     if (next.status === 'done') next.doneAt = cur.status === 'done' ? cur.doneAt ?? now : now;
     else delete next.doneAt;
     this.todos.set(id, next);
+    this.todoEvents.push(...todoChangeEvents(cur, next, patch.actor ?? 'user', now));
     return { ...next };
   }
 
-  deleteTodo(id: string): boolean {
-    return this.todos.delete(id);
+  deleteTodo(id: string, actor: TodoActor = 'user'): boolean {
+    const cur = this.todos.get(id);
+    const gone = this.todos.delete(id);
+    if (gone) this.todoEvents.push({ todoId: id, at: Date.now(), kind: 'deleted', actor, ...(cur ? { detail: cur.title } : {}) });
+    return gone;
+  }
+
+  private readonly todoEvents: TodoEvent[] = [];
+
+  listTodoEvents(todoId: string): TodoEvent[] {
+    return this.todoEvents.filter((e) => e.todoId === todoId).map((e) => ({ ...e }));
   }
 
   // -- lifecycle -----------------------------------------------------------

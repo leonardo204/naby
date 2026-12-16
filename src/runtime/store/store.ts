@@ -2582,7 +2582,10 @@ export interface Store {
   /** Patch a todo. Moving to 'done' stamps `doneAt`; leaving it clears it. */
   updateTodo(id: string, patch: TodoPatch): Todo | undefined;
 
-  deleteTodo(id: string): boolean;
+  deleteTodo(id: string, actor?: TodoActor): boolean;
+
+  /** A todo's history, oldest first. Survives the todo's deletion. */
+  listTodoEvents(todoId: string): TodoEvent[];
 
   // -- lifecycle -----------------------------------------------------------
 
@@ -2613,7 +2616,25 @@ export type Todo = {
   doneAt?: number;
 };
 
+/** Who made a change to a todo: the user (sidebar), naby (a tool), or the
+ *  Teams room-note pass that filed a promise. */
+export type TodoActor = 'user' | 'naby' | 'teams';
+
+export type TodoEventKind = 'created' | 'edited' | 'due' | 'done' | 'reopened' | 'dropped' | 'deleted';
+
+/** One line of a todo's history (2026-12-16 user request: "TODO 히스토리"). */
+export type TodoEvent = {
+  todoId: string;
+  at: number;
+  kind: TodoEventKind;
+  actor: TodoActor;
+  /** What changed, for `edited` / `due` (before → after), or the title at
+   *  creation and deletion so the line still reads after the row is gone. */
+  detail?: string;
+};
+
 export type TodoInput = {
+  actor?: TodoActor;
   title: string;
   note?: string;
   dueAt?: string;
@@ -2624,6 +2645,7 @@ export type TodoInput = {
 
 /** `null` clears an optional field; `undefined` leaves it alone. */
 export type TodoPatch = {
+  actor?: TodoActor;
   title?: string;
   note?: string | null;
   status?: TodoStatus;
@@ -2676,4 +2698,17 @@ export function compareTodos(a: Todo, b: Todo): number {
     return b.createdAt - a.createdAt;
   }
   return (b.doneAt ?? b.updatedAt) - (a.doneAt ?? a.updatedAt);
+}
+
+/** The history lines one update writes, from the todo before and after. */
+export function todoChangeEvents(before: Todo, after: Todo, actor: TodoActor, at: number): TodoEvent[] {
+  const out: TodoEvent[] = [];
+  const ev = (kind: TodoEventKind, detail?: string) => out.push({ todoId: after.id, at, kind, actor, ...(detail ? { detail } : {}) });
+  if (before.title !== after.title) ev('edited', `${before.title} → ${after.title}`);
+  if ((before.note ?? '') !== (after.note ?? '')) ev('edited', 'note');
+  if ((before.dueAt ?? '') !== (after.dueAt ?? '')) ev('due', `${before.dueAt ?? '-'} → ${after.dueAt ?? '-'}`);
+  if (before.status !== after.status) {
+    ev(after.status === 'done' ? 'done' : after.status === 'dropped' ? 'dropped' : 'reopened');
+  }
+  return out;
 }
