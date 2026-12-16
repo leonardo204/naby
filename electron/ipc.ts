@@ -824,6 +824,11 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
     if (!isNotifyKind(kind)) {
       return fail('INTERNAL', 'unknown notification kind');
     }
+    // 'teams-message' is raised by the main process's own Teams watcher only
+    // (teams-graph §8.2). The page has no business announcing a Teams message.
+    if (kind === 'teams-message') {
+      return fail('INTERNAL', 'this notification kind is not available to the page');
+    }
     // ONE CALL PER FINISHED RUN, and no count on the wire. Main TALLIES these
     // calls and shows a single replaceable banner carrying the total, so the
     // renderer still supplies nothing but a kind, a locale and one bounded

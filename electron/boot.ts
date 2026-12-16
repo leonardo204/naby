@@ -9,13 +9,14 @@
 // Everything SPIKE-04 asserts against is therefore constructed here, and the two
 // entries differ only in what they do afterwards.
 
-import { app, BrowserWindow, screen, shell } from 'electron';
+import { app, BrowserWindow, powerMonitor, screen, shell } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import * as net from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CredentialVault, type SafeStorageLike } from './credentials.js';
+import { asNotifyLocale, sanitizeLabel, showNotification } from './notifications.js';
 
 import { mintSessionToken, TOKEN_QUERY_PARAM } from './hardening.js';
 import { registerIpcHandlers, type BrowserAccessControl } from './ipc.js';
@@ -398,7 +399,23 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
       }
       await shell.openExternal(parsed.toString());
     },
+    // The missed-message banner (§8.2): the fixed catalogue entry, with the
+    // label sanitized here on the trusted side like every other banner.
+    notify: (label: string, locale: string) => {
+      showNotification({ kind: 'teams-message', locale: asNotifyLocale(locale), label: sanitizeLabel(label) });
+    },
   };
+  // Pause the missed-message checks while the machine sleeps or the screen is
+  // locked, and look once right after (§6.4). The control object is installed
+  // by the shell's watcher; looked up per event so load order does not matter.
+  {
+    const control = () =>
+      (globalThis as { __nabyTeamsWatchControl?: { pause(): void; resume(): void } }).__nabyTeamsWatchControl;
+    powerMonitor.on('suspend', () => control()?.pause());
+    powerMonitor.on('lock-screen', () => control()?.pause());
+    powerMonitor.on('resume', () => control()?.resume());
+    powerMonitor.on('unlock-screen', () => control()?.resume());
+  }
 
   // -- CO-05: inject the vault-backed ChatGPT token SOURCE (dev seal only) --
   //

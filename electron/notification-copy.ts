@@ -30,10 +30,10 @@
  * The messages this app is allowed to put on the desktop. An enum, because the
  * renderer picks from it — a string it supplied would be a sentence it authored.
  */
-export type NotifyKind = 'session-done' | 'needs-you';
+export type NotifyKind = 'session-done' | 'needs-you' | 'teams-message';
 
 /** Every kind, in one place, so the guard below cannot drift from the type. */
-export const NOTIFY_KINDS: readonly NotifyKind[] = ['session-done', 'needs-you'];
+export const NOTIFY_KINDS: readonly NotifyKind[] = ['session-done', 'needs-you', 'teams-message'];
 
 /** The two languages the app ships (shared/i18n). Anything else falls back to
  *  English rather than failing: a wrong-language banner is recoverable, no
@@ -106,6 +106,25 @@ const COPY: Record<
             : `대화 ${count}개가 답을 기다려요.`;
         }
         return label ? `확인이 필요해요: ${label}` : '확인이 필요한 대화가 있어요.';
+      },
+    },
+  },
+  // A Teams message the user has MISSED (teams-graph §8.2). The label is
+  // "sender · chat: first words" — someone else's text, so the title is fixed
+  // and the sender always comes first; the main side sanitizes it like any label.
+  'teams-message': {
+    en: {
+      title: 'Missed Teams message',
+      body: (label, count) => {
+        if (count > 1) return label ? `${count} missed messages — latest: ${label}` : `${count} Teams messages are still unread.`;
+        return label || 'A Teams message is still unread.';
+      },
+    },
+    ko: {
+      title: '놓친 Teams 메시지',
+      body: (label, count) => {
+        if (count > 1) return label ? `놓친 메시지 ${count}개 — 마지막: ${label}` : `아직 안 읽은 Teams 메시지가 ${count}개 있어요.`;
+        return label || '아직 안 읽은 Teams 메시지가 있어요.';
       },
     },
   },

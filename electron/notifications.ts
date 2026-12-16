@@ -134,6 +134,7 @@ export type { NotifyKind, NotifyLocale, RunsFinishedState } from './notification
 const BANNER_ID: Record<NotifyKind, string> = {
   'session-done': 'naby.runs-finished',
   'needs-you': 'naby.needs-you',
+  'teams-message': 'naby.teams-message',
 };
 
 /**
@@ -163,6 +164,7 @@ function emptySlot(): BannerSlot {
 const slots: Record<NotifyKind, BannerSlot> = {
   'session-done': emptySlot(),
   'needs-you': emptySlot(),
+  'teams-message': emptySlot(),
 };
 
 /** Bring the window the banner is about to the front. The banner says something
