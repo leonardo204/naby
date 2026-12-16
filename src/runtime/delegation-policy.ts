@@ -86,7 +86,8 @@ const POLICY_CLOSING =
   'Reading one or two known files, and answering a short question, you do yourself: delegating those costs a round trip and saves nothing. ' +
   'A subagent CANNOT see this conversation, so brief it like a capable peer: the goal, the decisions already made, what you have already found — paste the key paths, line ranges and excerpts so it does not read them again — the scope and what not to touch, the done-criteria, and exactly what it must return. ' +
   'A subagent also runs on a SMALLER model than this conversation, so give it one narrow, mechanical task with no judgement calls, and check its report against the source — open the path and line it cites — before you build on it. ' +
-  'Once you have delegated something, do not also do it yourself; wait for the result.';
+  'Once you have delegated something, do not also do it yourself; wait for the result. ' +
+  'Delegate in UNITS the user can follow: one subagent call is one unit of a few minutes — it is stopped after about 40 tool calls or 8 minutes and returns a progress report. After each unit, tell the user in one or two lines what was done and what comes next, then start the next unit. Never hand a whole multi-part job to one subagent.';
 
 /**
  * LONG WORK GOES TO A BACKGROUND TASK (2026-12-16), the way Claude Code runs

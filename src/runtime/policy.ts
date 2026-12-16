@@ -351,7 +351,13 @@ export function realPolicy(deps: {
     // the model could add silently would be the model writing the user's rules,
     // and one it could remove silently would be no guard at all.
     const bare = normalizeToolName(call.toolName);
-    if (bare === ADD_GUARD_TOOL_NAME || bare === REMOVE_GUARD_TOOL_NAME) {
+    // Matched with an MCP prefix too (`mcp__nabytools__naby_add_guard`): on the
+    // Agent SDK engine naby's own tools can reach the gate under that name, and
+    // a bare-name check alone let a prefixed call skip the question.
+    const isGuardEdit = [ADD_GUARD_TOOL_NAME, REMOVE_GUARD_TOOL_NAME].some(
+      (n) => bare === n || bare.endsWith(`__${n}`),
+    );
+    if (isGuardEdit) {
       if (deps.requestApproval) return deps.requestApproval(call);
       return {
         behavior: 'deny',

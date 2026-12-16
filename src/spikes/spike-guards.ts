@@ -84,7 +84,9 @@ const bash = (command: string, extra: Record<string, unknown> = {}) =>
   });
   await withAsk({ toolCallId: 'a', toolName: ADD_GUARD_TOOL_NAME, input: {} } as never);
   await withAsk({ toolCallId: 'r', toolName: REMOVE_GUARD_TOOL_NAME, input: {} } as never);
-  record('(g7) adding and removing a guard always ask the user, whatever the rules say', asked === 2, `asked=${asked}`);
+  // The same call under the Agent SDK's MCP name must ask too.
+  await withAsk({ toolCallId: 'm', toolName: `mcp__nabytools__${REMOVE_GUARD_TOOL_NAME}`, input: {} } as never);
+  record('(g7) adding and removing a guard always ask the user, whatever the rules say — MCP-prefixed names included', asked === 3, `asked=${asked}`);
   const noBridge = realPolicy({ rules: [] as never, fallback: () => ({ behavior: 'allow' }) as never });
   const refused = await noBridge({ toolCallId: 'a', toolName: REMOVE_GUARD_TOOL_NAME, input: { id: 'x' } } as never);
   record('(g8) with nobody to ask, changing a guard is refused', refused.behavior === 'deny', `behavior=${refused.behavior}`);

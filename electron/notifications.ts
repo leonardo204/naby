@@ -223,6 +223,15 @@ function flush(kind: NotifyKind): void {
     notification.on('click', () => {
       clearRunsFinished();
       focusMainWindow();
+      // A missed Teams message opens the Teams panel too (teams-graph §8.2).
+      // The shell's watcher installs the hook; absent, the focus is the answer.
+      if (kind === 'teams-message') {
+        try {
+          (globalThis as { __nabyTeamsOpenPanel?: () => void }).__nabyTeamsOpenPanel?.();
+        } catch {
+          /* opening a panel is a courtesy, not part of the click */
+        }
+      }
     });
     // NOTE: `close` is deliberately NOT treated as "seen". Electron documents it
     // as "not guaranteed to be emitted in all cases", and on Windows it fires for
