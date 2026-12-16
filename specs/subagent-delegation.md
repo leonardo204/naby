@@ -1,7 +1,7 @@
 ---
 id: subagent-delegation
 type: design
-version: 0.1.8
+version: 0.1.9
 status: draft
 scope: 값싼 내장 서브에이전트(탐색 haiku·구현 sonnet)와 위임 정책으로 메인 대화 기록을 작게 유지하는 것, 서브에이전트가 실제로 쓴 모델을 보이게 하는 것, 엔진 동작을 바꾸는 환경변수를 드러내는 것
 related:
@@ -16,7 +16,8 @@ related:
   - phase-3-persona-agent
   - settings-ia-reorg
   - agy-subagent
-updated: 2026-12-09
+  - naby-speed-and-delegation
+updated: 2026-12-16
 ---
 
 # 서브에이전트 위임과 모델 관측
@@ -204,3 +205,7 @@ explorer가 선언 밖의 도구를 부르려 하자 CLI가 스스로 거절한 
 셸 테스트 200파일 3898개, 스파이크 `harness-seed` 66/66 · `delegate` 12/12 · `subagent-model-event` 11/11 · `02` 5/5 · `autonomy` 34/34, 양 트리 타입체크(이번 변경 파일 0건), prod 빌드 통과. 라이브로 보지 않은 것은 설정 화면과 블록 제목의 실제 렌더링, `_FORCE=1`, 플랜 모드의 정책 문장, ai-sdk 턴이다. 전부 단위 테스트와 스파이크로만 확인했다.
 
 리뷰 뒤에 두 가지가 더 들어갔다. explorer 프롬프트의 코드펜스 중첩을 고쳤고(핵심 문단이 펜스 안에 갇혀 있었다), `@<서브에이전트>` 줄을 위임 지시로 바꿨다(4.2). 둘 다 라이브 실행 뒤의 변경이라 단위 테스트·스파이크·prod 빌드로만 확인했다.
+
+## 9. 백그라운드 작업과 위임 정책 개정 (2026-12-16)
+
+긴 위임은 `naby_start_task`(백그라운드 작업)로 보내고, 나비 자신의 `Agent` 호출은 게이트가 포그라운드로 바꾼다. 위임 정책 문구에 동료에게 하듯 쓰는 지시문, 맡긴 일 다시 하지 않기, worktree, 검증 범위를 더했다. 자세한 내용은 [나비 속도와 작업 위임](naby-speed-and-delegation.md) §4에 있다.

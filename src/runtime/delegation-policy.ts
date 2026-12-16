@@ -41,6 +41,8 @@
  *  `allowMutations` when it builds the workspace toolset. */
 export type DelegationPolicyOptions = {
   canMutate: boolean;
+  /** `naby_start_task` is in this turn's toolset (shell lib/backgroundTask.ts). */
+  backgroundTasks?: boolean;
 };
 //
 // ADVISORY, NOT ENFORCED. Nothing checks that the model obeyed; a turn that does
@@ -82,8 +84,23 @@ const IMPLEMENTER_CLAUSE = `A code change that is already fully specified and se
  */
 const POLICY_CLOSING =
   'Reading one or two known files, and answering a short question, you do yourself: delegating those costs a round trip and saves nothing. ' +
-  'A subagent CANNOT see this conversation, so state the task in full — the file paths, the constraints, and the done-criteria. ' +
-  'A subagent also runs on a SMALLER model than this conversation, so give it one narrow, mechanical task with no judgement calls, say exactly what it must return, and check its report against the source — open the path and line it cites — before you build on it.';
+  'A subagent CANNOT see this conversation, so brief it like a capable peer: the goal, the decisions already made, what you have already found — paste the key paths, line ranges and excerpts so it does not read them again — the scope and what not to touch, the done-criteria, and exactly what it must return. ' +
+  'A subagent also runs on a SMALLER model than this conversation, so give it one narrow, mechanical task with no judgement calls, and check its report against the source — open the path and line it cites — before you build on it. ' +
+  'Once you have delegated something, do not also do it yourself; wait for the result.';
+
+/**
+ * LONG WORK GOES TO A BACKGROUND TASK (2026-12-16), the way Claude Code runs
+ * background agents. The native Agent tool runs in the foreground in naby — its
+ * answer is awaited inside the turn — so a delegation that takes many minutes
+ * belongs to `naby_start_task`, which ends the turn and reports back with a turn
+ * of its own. The worktree and verification sentences come from the same field
+ * case: a whole-repository copy cost 2.5 minutes, and the full suite plus e2e
+ * ran six times in one task.
+ */
+const BACKGROUND_CLAUSE =
+  'Work that will take more than a couple of minutes — implementing a feature across several files, a large refactor, a long investigation — goes to naby_start_task, not to the Agent tool: it runs in the background, your turn ends, and its report comes back as a turn of its own, so tell the user what is running and stop instead of waiting or polling. ' +
+  'Independent tasks can run side by side. When a task changes code while other work continues in the same repository, give it isolation "worktree"; never copy a repository to get a second checkout. ' +
+  'Ask a task (and do yourself) proportionate verification: the narrowest checks while changing code, the full suite and any end-to-end check once at the end.';
 
 /**
  * The policy, in full — the wording used when BOTH built-ins are available and
@@ -121,9 +138,12 @@ export function delegationPolicyFor(
   const names = new Set(subagentNames);
   const hasExplorer = names.has(EXPLORER_SUBAGENT);
   const hasImplementer = names.has(IMPLEMENTER_SUBAGENT) && opts.canMutate;
-  if (!hasExplorer && !hasImplementer) return undefined;
-  if (hasExplorer && hasImplementer) return DELEGATION_POLICY;
+  const background = opts.backgroundTasks ? ` ${BACKGROUND_CLAUSE}` : '';
+  if (!hasExplorer && !hasImplementer) {
+    return background ? `${POLICY_OPENING}${background} ${POLICY_CLOSING}` : undefined;
+  }
+  if (hasExplorer && hasImplementer) return `${DELEGATION_POLICY}${background}`;
 
   const clause = hasExplorer ? EXPLORER_CLAUSE : IMPLEMENTER_CLAUSE;
-  return `${POLICY_OPENING} ${clause} ${POLICY_CLOSING}`;
+  return `${POLICY_OPENING} ${clause} ${POLICY_CLOSING}${background}`;
 }

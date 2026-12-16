@@ -215,6 +215,7 @@ export type ActivityKind =
   | 'guard_removed'
   | 'criteria_set'
   | 'independent_check'
+  | 'background_task'
   // -- accounting -----------------------------------------------------------
   // browser-access R17: pair codes issued/spent/refused, browser tokens revoked.
   // Never a code or a token value.

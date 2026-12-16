@@ -1,7 +1,7 @@
 ---
 id: process-factory-principles
 type: design
-version: 0.1.1
+version: 0.1.2
 status: active
 scope: 공정 원칙 4가지 — 공정 측정, 교정의 검사 승격, 완료 기준, 독립 검사
 related:
@@ -10,7 +10,8 @@ related:
   - subagent-delegation
   - phase-3-continuous-learning
   - multi-agent-chat
-updated: 2026-12-15
+  - naby-speed-and-delegation
+updated: 2026-12-16
 ---
 
 # 공정 원칙 — 측정하고, 교정을 검사로 바꾸고, 기준을 먼저 쓰고, 남이 검사한다

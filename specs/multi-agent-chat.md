@@ -2,11 +2,11 @@
 id: multi-agent-chat
 title: 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자 (요구사항 검토 리포트)
 type: design
-version: 0.11.1
+version: 0.11.2
 status: review
 scope: 한 대화 세션에 나비 외의 대화형 에이전트(참가자)를 여럿 두는 기능. 나비가 기본 참가자이자 관리자다. 사용자의 질의를 나비가 확인해 참가자에게 위임하고, 위임받은 참가자가 채팅에 직접 답한다. 에이전트 간 대화는 나비와 참가자 사이로 한정한다. 참가자 명세(지식·지시·가드레일·외부 자원·스킬), 사용자 추가와 외부 정의 가져오기·변환, 다중 참가자 대화의 UI/UX와 관리를 다룬다. §1~§6은 요구사항과 결정(2026-10-16 승인), §8은 설계다. 가져오기 어댑터는 agent-import-adapters, 룩앤필은 shell-look-and-feel이 맡는다. 나비의 학습·신뢰 지표는 persona-agent와 butterfly-trust-meter가, 단일 에이전트 내보내기·가져오기 형식은 agent-export가 그대로 맡는다.
-related: [agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments, agy-subagent, mobile-ui]
-updated: 2026-12-10
+related: [agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments, agy-subagent, mobile-ui, naby-speed-and-delegation]
+updated: 2026-12-16
 ---
 
 # 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자
@@ -161,7 +161,7 @@ updated: 2026-12-10
 - **R3.8 [필수]** 나비의 기억 쓰기·학습·신뢰 지표는 **나비 자신의 발언과 확인 결정**에만 붙는다. 참가자의 발언은 원장에 들어가지 않는다.
 - **R3.9 [필수]** 나비는 확인 단계에서 **등록된 참가자 명단 전체**(세션에 있는 것과 없는 것)를 본다. 세션에 없는 참가자가 맞겠다고 판단하면 **먼저 사용자에게 승인을 묻는다.** "이 질문은 @번역가가 맞을 것 같아요. 참가자로 추가해서 맡길까요?" 승인하면 세션 참가자에 넣고 위임한다. 거절하면 나비가 직접 답하거나 기존 참가자에게 위임한다. 승인은 기존 승인 브리지(persona-agent P3-M2, `approvalRegistry`)를 재사용하므로 인라인 카드와 텔레그램 둘 다 가능하다. 제안 횟수는 사용자 메시지 하나당 1회로 상한을 둔다. 승인 전에는 그 참가자의 지시·도구가 어떤 턴에도 들어가지 않는다. 명단에서 **빼는 것**은 1차에서 사용자만 한다.
 - **R3.10 [필수]** 참가자는 대화에 들어온 사람처럼 대한다. **나비가 자기 발언에서 줄 맨 앞에 세션 참가자를 `@이름`으로 부르면 그 참가자에게 말을 건 것이다.** 나비의 발언이 끝나면 그 참가자의 차례를 연다. 참가자가 받는 요지는 그 `@이름`으로 시작하는 문단이다. 문장 중간의 언급("@aside가 확인한 결과…")은 부른 것이 아니다. 세션에 없는 이름, `@나비` 자신, 코드 블록 안의 `@`는 무시한다. 발언·왕복 상한(R3.5)은 그대로 적용되고, 상한에 걸리면 부르지 않고 끝낸다. 나비의 규칙 안내(`HUB_ROUND_RULES`)에 "참가자에게 넘기려면 줄 맨 앞에 @이름을 쓴다"를 넣는다. 배경: 나비가 답변 끝에 "@aside, … 해 주세요"라고 써도 아무도 받지 않아, 나비는 맡겼다고 믿고 참가자는 아무것도 모르는 일이 되풀이됐다(2026-10-28).
-- **R3.11 [필수]** **라운드의 마지막 발언은 항상 나비가 한다**(2026-10-29 사용자 결정). 참가자의 발언으로 라운드가 끝나려 할 때는 나비가 짧게 마무리한다. 끝나려 하는 경우는 네 가지다. 확인 단계가 "끝낸다"를 고른 경우, 반복 감지나 비상 한도로 멈춘 경우, 참가자 턴이 실패한 경우다. 마무리 발언은 지금 어디까지 왔는지, 무엇이 남았는지, 사용자가 다음에 할 일을 말한다. 앞 발언을 되풀이하지 않는다. 남은 일을 참가자가 해야 하면 줄 맨 앞 `@이름`(R3.10)으로 넘기고, 그러면 그 참가자 차례가 열려 라운드가 이어진다(2026-11-26 개정. 전에는 마무리 발언의 넘김을 조용히 버렸다). 나비가 이미 마지막으로 말했거나 사용자가 멈췄으면(abort) 마무리하지 않는다. 라운드가 끝난 이유(`endedBy`)는 마무리 전의 이유를 그대로 남긴다.
+- **R3.11 [필수]** **라운드의 마지막 발언은 항상 나비가 한다**(2026-10-29 사용자 결정). 참가자의 발언으로 라운드가 끝나려 할 때는 나비가 짧게 마무리한다. 끝나려 하는 경우는 네 가지다. 확인 단계가 "끝낸다"를 고른 경우, 반복 감지나 비상 한도로 멈춘 경우, 참가자 턴이 실패한 경우다. 마무리 발언은 지금 어디까지 왔는지, 무엇이 남았는지, 사용자가 다음에 할 일을 말한다. 앞 발언을 되풀이하지 않는다. 남은 일을 참가자가 해야 하면 줄 맨 앞 `@이름`(R3.10)으로 넘기고, 그러면 그 참가자 차례가 열려 라운드가 이어진다(2026-11-26 개정. 전에는 마무리 발언의 넘김을 조용히 버렸다). 나비가 이미 마지막으로 말했거나 사용자가 멈췄으면(abort) 마무리하지 않는다. 라운드가 끝난 이유(`endedBy`)는 마무리 전의 이유를 그대로 남긴다. **한 줄 마무리(2026-12-16):** 확인 단계가 "끝낸다"를 골랐고 참가자 발언이 정상으로 끝났으면, 설정 `participants.quickWrapup`(기본 켜짐)에 따라 모델을 부르지 않고 "위 {이름}의 답변을 확인해 주세요." 한 줄로 마무리한다. 자세한 조건은 [나비 속도와 작업 위임](naby-speed-and-delegation.md) §3에 있다.
 
 ### 4.4 가져오기와 변환 (R4)
 
@@ -801,6 +801,7 @@ CREATE TABLE participant_recommendation_cursor (
 
 ## 변경 이력
 
+- 0.11.2 (2026-12-16) — R3.11에 한 줄 마무리(`participants.quickWrapup`, 기본 켜짐)를 더했다. 근거는 naby-speed-and-delegation §1의 측정이다.
 - 0.11.0 (2026-12-09) — 사용자 결정: 참가자도 SDK 서브에이전트(`Agent`·`Task`)를 써서 일을 병렬로 나눌 수 있다(§8.9). 서브에이전트의 도구 호출은 참가자의 게이트를 거치고, 백그라운드 실행은 거부하며, 발언 하나에 6개까지다. `naby_delegate`는 계속 나비만 쓴다.
 - 0.10.1 (2026-12-04) — 사용자 보고 반영. 고정 참가자는 기존 세션을 열 때도 들어온다(R12.2, 그 세션에서 뺀 참가자는 제외). 기존 세션을 여는 탭에서 고정 미리 보기가 잠깐 보였다 바뀌던 것을 고쳤다(R12.3). 참가자 추천 초안은 앱 언어로 쓴다(R9.8).
 - 0.10.0 (2026-12-04) — 사용자 결정: 고정 참가자(§8.16, R12.1~R12.4). 새 대화마다 자동으로 들어오는 참가자를 `+` 메뉴와 설정 카드의 핀으로 정하고, 두 곳은 설정 키 `participants.pinned` 하나를 함께 쓴다. 머리말 버전이 0.8.3에 멈춰 있던 것을 이번에 맞췄다.

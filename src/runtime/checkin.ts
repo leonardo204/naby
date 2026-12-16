@@ -129,6 +129,13 @@ export const OBSERVATION_RUNTIME_TOOLS: readonly string[] = [
   'naby_remove_guard',
   'naby_set_criteria',
   'naby_verify',
+  // Background tasks (shell lib/backgroundTask.ts): checking, stopping and
+  // starting one is bookkeeping — the task's OWN tool calls are counted, each
+  // under the gate, so counting the start as well would count the work twice.
+  'naby_start_task',
+  'naby_check_task',
+  'naby_stop_task',
+  'naby_message_task',
   // Harness built-ins that inspect or bookkeep. Deliberately NOT added to
   // `OBSERVATION_BUILTINS` in gate.ts: that list is the Phase-1 permission
   // allowlist, and widening what may RUN is a different decision from widening

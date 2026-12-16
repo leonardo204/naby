@@ -1,6 +1,6 @@
 {
   "name": "naby",
-  "version": "1.53.0",
+  "version": "1.54.0",
   "private": true,
   "type": "module",
   "description": "Personalized persona agent desktop app",
@@ -109,6 +109,7 @@
     "spike:process": "tsx src/spikes/spike-process.ts",
     "report:process": "tsx src/cli/process-report.ts",
     "spike:guards": "tsx src/spikes/spike-guards.ts",
+    "spike:mcp-pool": "tsx src/spikes/spike-mcp-pool.ts",
     "spike:notify": "tsx src/spikes/spike-notify.ts",
     "spike:voice": "tsx src/spikes/spike-voice.ts",
     "spike:bg-agent-tools": "tsx src/spikes/spike-bg-agent-tools.ts",

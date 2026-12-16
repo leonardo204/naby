@@ -2211,3 +2211,13 @@ export {
   type CheckResult,
   type StoredCriteria,
 } from './runtime/independent-check.js';
+
+// MCP servers connected when needed and kept between turns (mcp-pool.ts).
+export {
+  loadMcpToolsetPooled,
+  closeMcpPool,
+  mcpPoolKey,
+  resetMcpPoolForTests,
+  MCP_POOL_IDLE_MS,
+  type McpConnectFn,
+} from './runtime/mcp-pool.js';
