@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CredentialVault, type SafeStorageLike } from './credentials.js';
+
 import { mintSessionToken, TOKEN_QUERY_PARAM } from './hardening.js';
 import { registerIpcHandlers, type BrowserAccessControl } from './ipc.js';
 import { SpeechController } from './speech.js';
@@ -58,6 +59,9 @@ import type {
 // statically imported — it is reached through a computed dynamic import below —
 // so this type import adds nothing to `main.mjs`.
 import type * as ChatgptOauthModule from './chatgpt-oauth.js';
+
+/** The vault entry holding MSAL's serialized token cache for Teams. */
+const TEAMS_VAULT_ENTRY = 'microsoft-teams';
 
 // ---------------------------------------------------------------------------
 // Outbound connect timeout — Happy Eyeballs (RFC 8305)
@@ -224,11 +228,18 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
   // `packages/feature/agent/src/server/engines/naby.ts`) and our main-process
   // store resolve to this one path, because the shell reads NABY_DB_PATH first.
   // NABY_DB_PATH/NABY_HOME still win when already set, so tests can override.
-  const nabyHome = join(homedir(), '.naby');
-  const dbPath = join(nabyHome, 'app.db');
+  //
+  // THE OVERRIDE MUST REACH THIS PROCESS TOO, not only the shell. The env vars
+  // used to be defaulted here while the main process kept the hardcoded
+  // ~/.naby/app.db for its OWN store and window state — so a dev window started
+  // with a temp NABY_DB_PATH still opened the real database beside the
+  // installed app. Precedence is the documented one: NABY_DB_PATH > NABY_HOME >
+  // ~/.naby.
+  const nabyHome = process.env.NABY_HOME?.trim() || join(homedir(), '.naby');
+  const dbPath = process.env.NABY_DB_PATH?.trim() || join(nabyHome, 'app.db');
   mkdirSync(nabyHome, { recursive: true });
-  process.env.NABY_DB_PATH ??= dbPath;
-  process.env.NABY_HOME ??= nabyHome;
+  process.env.NABY_DB_PATH = dbPath;
+  process.env.NABY_HOME = nabyHome;
   // THE `node` THE ORG HARNESS HOOKS RUN ON (org-harness-sync §3.5): this very
   // executable, started with ELECTRON_RUN_AS_NODE=1, so a user without Node.js
   // still gets the hooks. Named explicitly rather than inferred from
@@ -355,6 +366,39 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
   };
   const runtimeMod = await loadRuntime();
   runtimeMod.installCredentialBridge(bridge);
+
+  // -- Teams sign-in host (specs/teams-graph.md §3.2) ------------------------
+  //
+  // The shell's Teams module keeps MSAL's token cache in THIS vault, under one
+  // entry, and opens the Microsoft sign-in page in the system browser. Both
+  // need main-process APIs (safeStorage, shell), and the Next server runs in
+  // this process, so they are handed over as an in-process object on
+  // globalThis — the shell never imports `electron`, and nothing here is
+  // reachable from the renderer.
+  //
+  // openExternal is narrowed to the Microsoft sign-in host: the URL comes from
+  // MSAL, but a host that would open any URL it is given is a host one bug away
+  // from opening anything.
+  (globalThis as { __nabyTeamsHost?: unknown }).__nabyTeamsHost = {
+    readCache: () => vault.get(TEAMS_VAULT_ENTRY),
+    writeCache: async (serialized: string) => {
+      await vault.set(TEAMS_VAULT_ENTRY, serialized);
+    },
+    clearCache: () => vault.clear(TEAMS_VAULT_ENTRY),
+    secure: () => vault.security().secure,
+    openExternal: async (url: string) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error('sign-in URL is not a URL');
+      }
+      if (parsed.protocol !== 'https:' || parsed.hostname !== 'login.microsoftonline.com') {
+        throw new Error('refusing to open a sign-in URL outside login.microsoftonline.com');
+      }
+      await shell.openExternal(parsed.toString());
+    },
+  };
 
   // -- CO-05: inject the vault-backed ChatGPT token SOURCE (dev seal only) --
   //

@@ -19,7 +19,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) and the search-fold rule
 // (P3-M10 §4) live with the type so both drivers answer them identically.
-import { isEmptyDraft, memoryMatchesSearch, sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
+import { compareTodos, isEmptyDraft, memoryMatchesSearch, normalizeTodoDue, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model, so
 // the two drivers cannot cap rehearsal at different numbers.
@@ -92,6 +92,10 @@ import type {
   Store,
   TrustTier,
   UsageRecord,
+  Todo,
+  TodoInput,
+  TodoListOptions,
+  TodoPatch,
 } from './store.js';
 
 type SessionState = {
@@ -2310,6 +2314,90 @@ export class MemoryStore implements Store {
         if (bp !== undefined) return 1;
         return b.lastUsedAt - a.lastUsedAt;
       });
+  }
+
+  // -- todos (teams-graph §5.3) ------------------------------------------
+
+  private readonly todos = new Map<string, Todo>();
+  private todoSeq = 0;
+
+  listTodos(opts: TodoListOptions = {}): Todo[] {
+    const status = opts.status ?? 'open';
+    const out = [...this.todos.values()]
+      .filter((t) => (status === 'all' ? true : t.status === status))
+      .filter((t) => (opts.projectCwd ? t.projectCwd === opts.projectCwd : true))
+      .map((t) => ({ ...t }))
+      .sort(compareTodos);
+    const limit = typeof opts.limit === 'number' && opts.limit > 0 ? Math.floor(opts.limit) : undefined;
+    return limit ? out.slice(0, limit) : out;
+  }
+
+  getTodo(id: string): Todo | undefined {
+    const t = this.todos.get(id);
+    return t ? { ...t } : undefined;
+  }
+
+  addTodo(input: TodoInput): { todo: Todo; created: boolean } {
+    const title = input.title.replace(/\s+/g, ' ').trim().slice(0, TODO_TITLE_MAX);
+    if (!title) throw new Error('a todo needs a title');
+    const kind = input.sourceKind ?? 'manual';
+    const ref = input.sourceRef?.trim() || undefined;
+    if (ref) {
+      for (const t of this.todos.values()) {
+        if (t.sourceKind === kind && t.sourceRef === ref) return { todo: { ...t }, created: false };
+      }
+    }
+    const now = Date.now();
+    this.todoSeq += 1;
+    const note = input.note?.trim().slice(0, TODO_NOTE_MAX);
+    const due = normalizeTodoDue(input.dueAt);
+    const todo: Todo = {
+      id: `t-mem-${this.todoSeq}`,
+      title,
+      ...(note ? { note } : {}),
+      status: 'open',
+      ...(due ? { dueAt: due } : {}),
+      sourceKind: kind,
+      ...(ref ? { sourceRef: ref } : {}),
+      ...(input.projectCwd ? { projectCwd: input.projectCwd } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.todos.set(todo.id, todo);
+    return { todo: { ...todo }, created: true };
+  }
+
+  updateTodo(id: string, patch: TodoPatch): Todo | undefined {
+    const cur = this.todos.get(id);
+    if (!cur) return undefined;
+    const now = Date.now();
+    const next: Todo = { ...cur, updatedAt: now };
+    if (patch.title !== undefined) {
+      const t = patch.title.replace(/\s+/g, ' ').trim().slice(0, TODO_TITLE_MAX);
+      if (t) next.title = t;
+    }
+    if (patch.note === null) delete next.note;
+    else if (patch.note !== undefined) {
+      const n = patch.note.trim().slice(0, TODO_NOTE_MAX);
+      if (n) next.note = n;
+      else delete next.note;
+    }
+    if (patch.dueAt === null) delete next.dueAt;
+    else if (patch.dueAt !== undefined) {
+      const d = normalizeTodoDue(patch.dueAt);
+      if (d) next.dueAt = d;
+    }
+    if (patch.projectCwd === null) delete next.projectCwd;
+    else if (patch.projectCwd !== undefined) next.projectCwd = patch.projectCwd;
+    if (patch.status) next.status = patch.status;
+    if (next.status === 'done') next.doneAt = cur.status === 'done' ? cur.doneAt ?? now : now;
+    else delete next.doneAt;
+    this.todos.set(id, next);
+    return { ...next };
+  }
+
+  deleteTodo(id: string): boolean {
+    return this.todos.delete(id);
   }
 
   // -- lifecycle -----------------------------------------------------------

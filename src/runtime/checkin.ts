@@ -116,6 +116,11 @@ export const OBSERVATION_RUNTIME_TOOLS: readonly string[] = [
   'naby_memory_read',
   'naby_memory_search',
   'naby_memory_journal',
+  // The todo list (teams-graph §5.3) — naby's own store, nothing leaves the
+  // machine; like naby_remember it is bookkeeping, not an act on the world.
+  'naby_todo_add',
+  'naby_todo_list',
+  'naby_todo_update',
   // naby's own process report (process-factory-principles §4.3) — reads the
   // activity log and renders numbers; nothing changes or leaves.
   'naby_process_report',

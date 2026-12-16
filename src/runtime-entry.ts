@@ -2221,3 +2221,16 @@ export {
   MCP_POOL_IDLE_MS,
   type McpConnectFn,
 } from './runtime/mcp-pool.js';
+
+// The todo list (specs/teams-graph.md §5.3).
+export {
+  buildTodoTools,
+  parseTodoSource,
+  todoLine,
+  TODO_ADD_TOOL_NAME,
+  TODO_LIST_TOOL_NAME,
+  TODO_UPDATE_TOOL_NAME,
+  type TodoToolOptions,
+} from './runtime/todo-tools.js';
+export { normalizeTodoDue, compareTodos, TODO_TITLE_MAX } from './runtime/store/store.js';
+export type { Todo, TodoInput, TodoPatch, TodoListOptions, TodoStatus, TodoSourceKind } from './runtime/store/store.js';

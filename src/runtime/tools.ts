@@ -12,6 +12,7 @@
 //                   the class of call the gate exists to guard.
 
 import { buildMemoryReadTools, type MemoryReader } from './memory-tools.js';
+import { buildTodoTools, type TodoToolOptions } from './todo-tools.js';
 import type { Executor, ToolOutput, ToolSchema } from './engine.js';
 import type {
   McpEntry,
@@ -1208,6 +1209,7 @@ export function buildToolset(
   checkin?: CheckinSink,
   delegation?: DelegationSink,
   jobs?: JobToolOptions,
+  todos?: TodoToolOptions,
 ): {
   toolSchemas: ToolSchema[];
   executors: Record<string, Executor>;
@@ -1247,6 +1249,12 @@ export function buildToolset(
     const jobTools = buildJobTools(jobs);
     toolSchemas.push(...jobTools.toolSchemas);
     Object.assign(executors, jobTools.executors);
+  }
+  // ---- the todo list (teams-graph §5.3) ----
+  if (todos) {
+    const todo = buildTodoTools(todos);
+    toolSchemas.push(...todo.toolSchemas);
+    Object.assign(executors, todo.executors);
   }
   // ---- naby_process_report (process-factory-principles §4) ----
   // Read-only, on every engine: measures naby's own process from the activity

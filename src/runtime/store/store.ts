@@ -2562,11 +2562,81 @@ export interface Store {
   /** Persist (or clear) the rolling summary. No-op on a missing session. */
   setSessionRollingSummary(sessionId: string, summary: RollingSummary | undefined): void;
 
+  // -- todos (teams-graph §5.3) ------------------------------------------
+
+  /**
+   * Todos, open ones first by due date (undated last) then newest; done and
+   * dropped ones newest-finished first. Default: open only.
+   */
+  listTodos(opts?: TodoListOptions): Todo[];
+
+  getTodo(id: string): Todo | undefined;
+
+  /**
+   * Add a todo. When `sourceRef` is given and a todo with the same
+   * (sourceKind, sourceRef) exists, that one is returned with `created: false`
+   * — extracting the same Teams message twice must not make two todos.
+   */
+  addTodo(input: TodoInput): { todo: Todo; created: boolean };
+
+  /** Patch a todo. Moving to 'done' stamps `doneAt`; leaving it clears it. */
+  updateTodo(id: string, patch: TodoPatch): Todo | undefined;
+
+  deleteTodo(id: string): boolean;
+
   // -- lifecycle -----------------------------------------------------------
 
   /** Release the underlying handle. Safe to call twice. */
   close(): void;
 }
+
+// ---------------------------------------------------------------------------
+// Todos (specs/teams-graph.md §5.3) — a checkable list naby and the user share.
+// ---------------------------------------------------------------------------
+
+export type TodoStatus = 'open' | 'done' | 'dropped';
+export type TodoSourceKind = 'manual' | 'chat' | 'teams';
+
+export type Todo = {
+  id: string;
+  title: string;
+  note?: string;
+  status: TodoStatus;
+  /** Calendar date `YYYY-MM-DD`, or absent. A date, not an instant: "due Friday". */
+  dueAt?: string;
+  sourceKind: TodoSourceKind;
+  /** Where it came from: a Teams `chatId/messageId`, a session id. Unique per kind. */
+  sourceRef?: string;
+  projectCwd?: string;
+  createdAt: number;
+  updatedAt: number;
+  doneAt?: number;
+};
+
+export type TodoInput = {
+  title: string;
+  note?: string;
+  dueAt?: string;
+  sourceKind?: TodoSourceKind;
+  sourceRef?: string;
+  projectCwd?: string;
+};
+
+/** `null` clears an optional field; `undefined` leaves it alone. */
+export type TodoPatch = {
+  title?: string;
+  note?: string | null;
+  status?: TodoStatus;
+  dueAt?: string | null;
+  projectCwd?: string | null;
+};
+
+export type TodoListOptions = {
+  /** Default 'open'. 'all' lists every status. */
+  status?: TodoStatus | 'all';
+  projectCwd?: string;
+  limit?: number;
+};
 
 /**
  * Stamp a user/assistant row with the time it was written (`RuntimeMessage.at`)
@@ -2577,4 +2647,33 @@ export interface Store {
 export function stampMessageTime(msg: RuntimeMessage, now: number = Date.now()): RuntimeMessage {
   if (msg.role === 'tool' || typeof msg.at === 'number') return msg;
   return { ...msg, at: now };
+}
+
+/** A `YYYY-MM-DD` that is a real calendar date, or undefined. */
+export function normalizeTodoDue(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (!m) return undefined;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return undefined;
+  return m[0];
+}
+
+/** Longest title kept; a todo is a line, not a document. */
+export const TODO_TITLE_MAX = 200;
+/** Longest note kept. */
+export const TODO_NOTE_MAX = 4000;
+
+/** The order both drivers return todos in (see `Store.listTodos`). */
+export function compareTodos(a: Todo, b: Todo): number {
+  const ao = a.status === 'open' ? 0 : 1;
+  const bo = b.status === 'open' ? 0 : 1;
+  if (ao !== bo) return ao - bo;
+  if (ao === 0) {
+    if (a.dueAt && b.dueAt && a.dueAt !== b.dueAt) return a.dueAt < b.dueAt ? -1 : 1;
+    if (a.dueAt && !b.dueAt) return -1;
+    if (!a.dueAt && b.dueAt) return 1;
+    return b.createdAt - a.createdAt;
+  }
+  return (b.doneAt ?? b.updatedAt) - (a.doneAt ?? a.updatedAt);
 }

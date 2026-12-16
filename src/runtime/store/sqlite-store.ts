@@ -40,7 +40,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) lives with the type so both
 // drivers reset corroboration on exactly the same edits.
-import { isEmptyDraft, sameMemoryValue, stampMessageTime, validatePageInput } from './store.js';
+import { compareTodos, isEmptyDraft, normalizeTodoDue, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model in
 // memory-hygiene, so the SQL that raises strength and the predicate that reads it
@@ -132,6 +132,12 @@ import type {
   Store,
   TrustTier,
   UsageRecord,
+  Todo,
+  TodoInput,
+  TodoListOptions,
+  TodoPatch,
+  TodoSourceKind,
+  TodoStatus,
 } from './store.js';
 
 // ---------------------------------------------------------------------------
@@ -406,7 +412,7 @@ function openSilently(path: string): DatabaseSyncType {
 // (agent_id, at) SQLite walked every row of the agent (60k autonomous rows on a
 // real DB) and sorted them to return 200 check-ins; the "/" palette pays this
 // for every open composer on window focus. An index only, IF NOT EXISTS.
-export const SCHEMA_VERSION = 22;
+export const SCHEMA_VERSION = 23;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -854,6 +860,25 @@ CREATE TABLE IF NOT EXISTS participant_recommendation_cursor (
   analyzed_at         INTEGER,            -- last successful analysis
   failed_at           INTEGER             -- last failed analysis (cooldown); NULL = none
 );
+-- v23 (teams-graph §5.3): a checkable todo list naby and the user share.
+-- due_at is a calendar date (YYYY-MM-DD), not an instant. The partial unique
+-- index makes "the same Teams message extracted twice" one row.
+CREATE TABLE IF NOT EXISTS todos (
+  id           TEXT PRIMARY KEY,
+  title        TEXT NOT NULL,
+  note         TEXT,
+  status       TEXT NOT NULL DEFAULT 'open',   -- open | done | dropped
+  due_at       TEXT,
+  source_kind  TEXT NOT NULL DEFAULT 'manual', -- manual | chat | teams
+  source_ref   TEXT,
+  project_cwd  TEXT,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  done_at      INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_todos_source ON todos(source_kind, source_ref)
+  WHERE source_ref IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_todos_status ON todos(status, due_at);
 `;
 
 // ---------------------------------------------------------------------------
@@ -1704,6 +1729,44 @@ function toAgent(row: AgentRow): Agent {
   const profile = parseStoredProfile(row.profile);
   if (profile) agent.profile = profile;
   return agent;
+}
+
+let todoCounter = 0;
+function mintTodoId(): string {
+  todoCounter += 1;
+  return `t-${Date.now().toString(36)}-${todoCounter.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+type TodoRow = {
+  id: string;
+  title: string;
+  note: string | null;
+  status: string;
+  due_at: string | null;
+  source_kind: string;
+  source_ref: string | null;
+  project_cwd: string | null;
+  created_at: number;
+  updated_at: number;
+  done_at: number | null;
+};
+
+function todoFromRow(r: TodoRow): Todo {
+  const status: TodoStatus = r.status === 'done' || r.status === 'dropped' ? r.status : 'open';
+  const kind: TodoSourceKind = r.source_kind === 'chat' || r.source_kind === 'teams' ? r.source_kind : 'manual';
+  return {
+    id: r.id,
+    title: r.title,
+    ...(r.note ? { note: r.note } : {}),
+    status,
+    ...(r.due_at ? { dueAt: r.due_at } : {}),
+    sourceKind: kind,
+    ...(r.source_ref ? { sourceRef: r.source_ref } : {}),
+    ...(r.project_cwd ? { projectCwd: r.project_cwd } : {}),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+    ...(r.done_at !== null && r.done_at !== undefined ? { doneAt: Number(r.done_at) } : {}),
+  };
 }
 
 let uuidCounter = 0;
@@ -5181,6 +5244,85 @@ export class SqliteStore implements Store {
         summary && summary.text ? summary.foldedCount : null,
         sessionId,
       );
+  }
+
+  // -- todos (teams-graph §5.3) ------------------------------------------
+
+  listTodos(opts: TodoListOptions = {}): Todo[] {
+    this.assertOpen();
+    const status = opts.status ?? 'open';
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (status !== 'all') {
+      where.push('status = ?');
+      args.push(status);
+    }
+    if (opts.projectCwd) {
+      where.push('project_cwd = ?');
+      args.push(opts.projectCwd);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM todos${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`)
+      .all(...args) as TodoRow[];
+    const todos = rows.map(todoFromRow).sort(compareTodos);
+    const limit = typeof opts.limit === 'number' && opts.limit > 0 ? Math.floor(opts.limit) : undefined;
+    return limit ? todos.slice(0, limit) : todos;
+  }
+
+  getTodo(id: string): Todo | undefined {
+    this.assertOpen();
+    const row = this.db.prepare('SELECT * FROM todos WHERE id = ?').get(id) as TodoRow | undefined;
+    return row ? todoFromRow(row) : undefined;
+  }
+
+  addTodo(input: TodoInput): { todo: Todo; created: boolean } {
+    this.assertOpen();
+    const title = input.title.replace(/\s+/g, ' ').trim().slice(0, TODO_TITLE_MAX);
+    if (!title) throw new Error('a todo needs a title');
+    const kind: TodoSourceKind = input.sourceKind ?? 'manual';
+    const ref = input.sourceRef?.trim() || undefined;
+    if (ref) {
+      const existing = this.db
+        .prepare('SELECT * FROM todos WHERE source_kind = ? AND source_ref = ?')
+        .get(kind, ref) as TodoRow | undefined;
+      if (existing) return { todo: todoFromRow(existing), created: false };
+    }
+    const now = Date.now();
+    const id = mintTodoId();
+    const note = input.note?.trim().slice(0, TODO_NOTE_MAX) || null;
+    this.db
+      .prepare(
+        `INSERT INTO todos (id, title, note, status, due_at, source_kind, source_ref, project_cwd, created_at, updated_at, done_at)
+         VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, NULL)`,
+      )
+      .run(id, title, note, normalizeTodoDue(input.dueAt) ?? null, kind, ref ?? null, input.projectCwd ?? null, now, now);
+    return { todo: this.getTodo(id)!, created: true };
+  }
+
+  updateTodo(id: string, patch: TodoPatch): Todo | undefined {
+    this.assertOpen();
+    const cur = this.getTodo(id);
+    if (!cur) return undefined;
+    const now = Date.now();
+    const title =
+      patch.title !== undefined ? patch.title.replace(/\s+/g, ' ').trim().slice(0, TODO_TITLE_MAX) || cur.title : cur.title;
+    const note =
+      patch.note === null ? null : patch.note !== undefined ? patch.note.trim().slice(0, TODO_NOTE_MAX) || null : cur.note ?? null;
+    const due = patch.dueAt === null ? null : patch.dueAt !== undefined ? normalizeTodoDue(patch.dueAt) ?? cur.dueAt ?? null : cur.dueAt ?? null;
+    const cwd = patch.projectCwd === null ? null : patch.projectCwd ?? cur.projectCwd ?? null;
+    const status = patch.status ?? cur.status;
+    const doneAt = status === 'done' ? (cur.status === 'done' ? cur.doneAt ?? now : now) : null;
+    this.db
+      .prepare(
+        'UPDATE todos SET title = ?, note = ?, status = ?, due_at = ?, project_cwd = ?, updated_at = ?, done_at = ? WHERE id = ?',
+      )
+      .run(title, note, status, due, cwd, now, doneAt, id);
+    return this.getTodo(id);
+  }
+
+  deleteTodo(id: string): boolean {
+    this.assertOpen();
+    return Number(this.db.prepare('DELETE FROM todos WHERE id = ?').run(id).changes) > 0;
   }
 
   // -- lifecycle -----------------------------------------------------------

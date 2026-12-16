@@ -1,7 +1,7 @@
 ---
 id: teams-graph
 type: design
-version: 0.3.0
+version: 0.4.1
 status: draft
 scope: Microsoft Graph 직접 연동으로 Teams 채팅을 읽고 요약·할 일·브리핑을 만들며, 놓친 메시지를 OS 알림으로 알리고, 승인 후 메시지를 보낸다. Teams 프로젝트·세션·사이드바 배치, 대화방별로 오래 쌓이는 맥락(방 노트)과 그것으로 놓친 부분을 챙기는 어시스턴트 동작, 함께 들어가는 할 일 목록과 OS 알림 확장("답을 기다려요")을 포함한다
 related:
@@ -43,7 +43,8 @@ updated: 2026-12-16
 
 - 포털의 애플리케이션 권한 칸에도 `Team.ReadBasic.All`, `Channel.ReadBasic.All`이 있다. 이름이 같은 앱 권한이므로 체크하지 않는다. 위임 쪽 "기타" 칸에 적는다.
 - `ChannelMessage.Read.All`은 관리자 동의가 필요하다. 동의가 안 나도 채팅 기능은 동작해야 하므로 채널 기능은 따로 켠다(§9).
-- Client ID와 Tenant ID는 코드에 넣지 않는다. 설정값 `teams.clientId`, `teams.tenantId`로 받는다. GitHub에 공개되는 빌드에 회사 앱 식별자를 굳히지 않기 위해서다.
+- Client ID와 Tenant ID는 설정값 `teams.clientId`, `teams.tenantId`로 받는다. 비어 있으면 승인된 앱(`naby-desktop-teams`)의 값을 기본값으로 쓴다(2026-12-16 사용자 지시). 비밀값이 없는 공개 클라이언트의 식별자라 빌드에 들어가도 유출이 아니다.
+- 2026-12-16 승인 결과: 위임 권한 9개 모두 관리자 동의 완료(`ChannelMessage.Read.All` 포함). 사용자 배정 없이 회사 계정이면 누구나 쓴다. 유지 기한 2028-12-16.
 
 ## 3. 인증
 
@@ -132,9 +133,9 @@ CREATE TABLE IF NOT EXISTS todos (
   source_kind TEXT NOT NULL DEFAULT 'manual', -- manual | chat | teams
   source_ref  TEXT,                           -- teams: chatId/messageId, chat: sessionId
   project_cwd TEXT,
-  created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL,
-  done_at     TEXT
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  done_at     INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS todos_source ON todos(source_kind, source_ref)
   WHERE source_ref IS NOT NULL;
@@ -386,7 +387,7 @@ naby_teams_search({
 4. 이미 알린 메시지 id는 설정값 `teams.notifiedIds`(최근 500개)에 두고 거른다.
 5. 남은 메시지를 OS 알림으로 보낸다(§8.2).
 
-`viewpoint`가 실제 응답에 들어오는지는 실제 로그인으로 처음 확인한다. 들어오지 않으면 채팅마다 "마지막으로 확인한 시각"을 로컬에 두고, 그 이후 메시지를 새 메시지로 본다.
+`viewpoint.lastMessageReadDateTime`은 실제 응답에 들어온다(2026-12-16 실제 로그인, 최근 채팅 50개 중 50개). 빠진 채팅이 있으면 그 채팅만 "마지막으로 확인한 시각"을 로컬에 두고 그 이후 메시지를 새 메시지로 본다.
 
 ### 6.3 알림 대상 (설정에서 고른다)
 
@@ -466,8 +467,8 @@ naby_teams_search({
 ## 12. 진행 순서
 
 1. **완료** — 이 문서와 OS 알림 "답을 기다려요"(§8.1).
-2. 할 일 목록: 스토어, 나비 도구, 사이드바 "할 일" 팝오버. Teams와 상관없이 먼저 쓸 수 있다.
-3. 인증 모듈과 설정 화면. Client ID가 오기 전까지 모의 응답으로 만든다.
+2. **완료** — 할 일 목록: 스토어(v23 `todos`), 나비 도구 `naby_todo_add`·`naby_todo_list`·`naby_todo_update`, 사이드바 "할 일" 팝오버, `/api/naby` `todos.*`. 검증은 `spike:todos`와 `todos.test.ts`.
+3. **완료** — 인증 모듈(`lib/teams/auth.ts`, 금고 캐시 플러그인, 5분 시간 제한), Graph 호출 계층(`lib/teams/graph.ts`), 설정 → 연결 → Microsoft Teams(로그인·로그아웃·연결 확인·고급: 앱 등록 정보), `/api/naby` `teams.*`. 장치 코드 대체 경로는 아직 없다.
 4. Teams 프로젝트·브리핑 세션(§5a.1), 사이드바 "Teams" 팝오버, 읽기·요약 도구, 브리핑 예약 작업.
 5. 놓친 메시지 확인과 `teams-message` 알림.
 6. 메시지 원본 저장·어휘 검색·임베딩 색인·`naby_teams_search`와 검색창(§5c).
@@ -479,14 +480,17 @@ naby_teams_search({
 ## 13. 확인이 필요한 것
 
 - Client ID, Tenant ID — 포털 승인 뒤 받는다.
-- 관리자 동의 결과 — 특히 `ChannelMessage.Read.All`.
+- ~~관리자 동의 결과~~ — 확인함(2026-12-16). 동의 화면 없이 로그인되고, 토큰에 `ChannelMessage.Read.All`이 들어온다.
 - 회사 데이터를 Claude로 보내도 되는지 — 사내 정책 확인.
-- `viewpoint.lastMessageReadDateTime`이 실제로 오는지 — 첫 로그인 때 확인한다(§6.2의 대안 준비).
+- ~~`viewpoint.lastMessageReadDateTime`이 실제로 오는지~~ — 확인함(2026-12-16, 50/50).
 - 지켜보는 방의 메시지 원본을 로컬에 180일 두는 것(§5c.2)이 사내 보안 정책에 맞는지.
 - 내가 Teams에 쓴 메시지를 문체 학습에 쓸지(R-M3).
 
 ## 변경 이력
 
+- 0.4.1 (2026-12-16) — 개발용 데스크톱 창에서 실제 로그인을 확인했다. 동의 화면 없이 로그인, 채널 권한 포함, 채팅 50개 모두 읽음 표시 있음, 소속 팀 11개. 토큰 캐시는 금고에 암호화되어(keychain) 들어가고 로그에 토큰이 남지 않는다.
+- 0.4.0 (2026-12-16) — Azure 앱 승인(관리자 동의 완료)을 반영하고 인증 모듈·Graph 호출 계층·설정 화면을 구현했다. Electron main이 `globalThis.__nabyTeamsHost`로 금고 읽기·쓰기와 `login.microsoftonline.com`만 여는 브라우저 열기를 넘긴다.
+- 0.3.1 (2026-12-16) — 할 일 목록(§5.3, §5a.3 R-S12)을 구현했다. 배지는 마감이 지났거나 오늘인 것만 센다. 시간은 `app.db`의 다른 표처럼 밀리초 정수로 둔다(§5.3의 SQL은 TEXT로 적었던 것을 고친다).
 - 0.3.0 (2026-12-16) — 메시지 원본 저장과 대화 검색(§5c)을 더했다. 원본은 압축 BLOB, 어휘 검색은 FTS5 trigram + 두 글자 단어 LIKE, 의미 검색은 기억과 같은 로컬 임베딩으로 대화 조각을 색인하고 두 결과를 RRF로 합친다. 사이드바 Teams 팝오버에 검색창을 둔다.
 - 0.2.0 (2026-12-16) — 세션·화면 배치(§5a, C안: Teams 프로젝트 하나와 고정 브리핑 세션, 자동 턴 없음, 사이드바 Teams·할 일 팝오버)와 방 노트(§5b)를 더했다. 지켜보는 방의 메시지는 보존 기간 안에서 로컬에 둔다(§10 변경).
 - 0.1.0 (2026-12-16) — 처음 작성. 할 일 목록은 새 테이블로 결정. OS 알림에 `needs-you` 종류 구현.
