@@ -2,11 +2,11 @@
 id: project-groups
 title: 프로젝트 그룹 — 사이드바에서 프로젝트를 묶는다
 type: design
-version: 0.3.1
+version: 0.3.2
 status: review
 scope: 왼쪽 사이드바의 프로젝트 목록을 사용자가 만든 논리 그룹으로 묶는 설계. 그룹 생성·이름 변경·삭제, 프로젝트를 그룹으로 드래그해 옮기기, 그룹 머리줄 드래그로 그룹 순서 바꾸기, 저장 형식, 접힌 레일과 기존 순서 바꾸기와의 관계를 다룬다. §8에서 프로젝트 표시 이름 바꾸기를 다룬다. 프로젝트 자체(열기·지우기·세션 트리)와 디스크의 폴더 이름은 바꾸지 않는다.
-related: [shell-look-and-feel, settings-ia-reorg, session-context-management, cross-project-context]
-updated: 2026-11-05
+related: [shell-look-and-feel, settings-ia-reorg, session-context-management, cross-project-context, chat-only-projects]
+updated: 2026-12-16
 ---
 
 # 프로젝트 그룹 — 사이드바에서 프로젝트를 묶는다
