@@ -103,6 +103,7 @@ import {
 // spike-tested) without a compositor. Re-exported here so callers have one
 // import for the whole surface.
 export {
+  NOTIFY_KINDS,
   sanitizeLabel,
   asNotifyLocale,
   isNotifyKind,
@@ -116,16 +117,24 @@ export {
 export type { NotifyKind, NotifyLocale, RunsFinishedState } from './notification-copy.js';
 
 /**
- * The identifier every "runs finished" banner is posted under.
+ * The identifier each kind's banner is posted under.
  *
  * FIXED ON PURPOSE — it is what makes the OS treat the next banner as a
  * REPLACEMENT for the one it is holding rather than as a second item (macOS
- * `UNNotificationRequest.identifier`, Windows toast `Tag`). One constant, both
- * platforms, no branch. It also spans app restarts, which an instance handle
- * cannot: a banner left in Notification Center by yesterday's run is replaced by
- * today's rather than sitting under it.
+ * `UNNotificationRequest.identifier`, Windows toast `Tag`). One constant per
+ * kind, both platforms, no branch. It also spans app restarts, which an instance
+ * handle cannot: a banner left in Notification Center by yesterday's run is
+ * replaced by today's rather than sitting under it.
+ *
+ * ONE PER KIND, NOT ONE FOR THE APP. "3 conversations finished" and "a
+ * conversation is waiting for your answer" are different promises — the second
+ * times out if ignored — so folding them into one banner would let a finished
+ * run overwrite the only notice that something is blocked on the user.
  */
-const RUNS_FINISHED_ID = 'naby.runs-finished';
+const BANNER_ID: Record<NotifyKind, string> = {
+  'session-done': 'naby.runs-finished',
+  'needs-you': 'naby.needs-you',
+};
 
 /**
  * How long to keep collecting before drawing.
@@ -137,22 +146,24 @@ const RUNS_FINISHED_ID = 'naby.runs-finished';
  */
 const COALESCE_MS = 400;
 
-/** The one live banner, retained so it can be revoked. `undefined` means there
- *  is nothing on the user's screen (or in their Notification Center) from us. */
-let live: Notification | undefined;
+/** Everything one kind's banner needs: the tally it stands for, the live
+ *  instance (retained so it can be revoked), the pending debounce, and the
+ *  language the pending flush will draw in. */
+interface BannerSlot {
+  live: Notification | undefined;
+  runs: RunsFinishedState;
+  flushTimer: ReturnType<typeof setTimeout> | undefined;
+  locale: NotifyLocale;
+}
 
-/** What that banner stands for. Survives the banner itself: closing on focus
- *  clears both, but a run finishing while none is live rebuilds from here. */
-let runs: RunsFinishedState = NO_RUNS_FINISHED;
+function emptySlot(): BannerSlot {
+  return { live: undefined, runs: NO_RUNS_FINISHED, flushTimer: undefined, locale: 'en' };
+}
 
-/** The pending trailing debounce, if a flush is already scheduled. */
-let flushTimer: ReturnType<typeof setTimeout> | undefined;
-
-/** Which catalogue entry and language the pending flush will draw. There is one
- *  kind today; keeping them beside the tally means adding a second kind is a
- *  change to this pair, not a redesign. */
-let pendingKind: NotifyKind = 'session-done';
-let pendingLocale: NotifyLocale = 'en';
+const slots: Record<NotifyKind, BannerSlot> = {
+  'session-done': emptySlot(),
+  'needs-you': emptySlot(),
+};
 
 /** Bring the window the banner is about to the front. The banner says something
  *  finished; the thing that says WHAT is the window. */
@@ -165,16 +176,16 @@ function focusMainWindow(): void {
 }
 
 /**
- * Take back whatever is on screen, if anything.
+ * Take back whatever this kind has on screen, if anything.
  *
  * Safe to call when nothing is live and safe to call twice: `close()` on an
  * already-dismissed notification is a no-op, and the handle is dropped either
  * way so we never hold a dead instance whose `id` we might later revoke out from
  * under its replacement.
  */
-function closeLive(): void {
-  const current = live;
-  live = undefined;
+function closeLive(slot: BannerSlot): void {
+  const current = slot.live;
+  slot.live = undefined;
   if (!current) return;
   try {
     current.close();
@@ -185,23 +196,24 @@ function closeLive(): void {
 }
 
 /**
- * Draw the one banner for everything collected so far.
+ * Draw the one banner for everything this kind collected so far.
  *
- * CLOSE THEN SHOW, never the other way round — they share `RUNS_FINISHED_ID`, so
- * closing the old instance after posting the new one would revoke that
+ * CLOSE THEN SHOW, never the other way round — they share the kind's fixed id,
+ * so closing the old instance after posting the new one would revoke that
  * identifier and delete the replacement along with the original.
  *
  * The tally is NOT cleared here. The banner is a view of `runs`, not a drain of
- * it: the next run that finishes has to be able to say "3", and only the user
- * seeing it (`clearRunsFinished`) sets it back to zero.
+ * it: the next event has to be able to say "3", and only the user seeing it
+ * (`clearRunsFinished`) sets it back to zero.
  */
-function flushRunsFinished(): void {
-  flushTimer = undefined;
-  if (!hasRunsToReport(runs)) return;
+function flush(kind: NotifyKind): void {
+  const slot = slots[kind];
+  slot.flushTimer = undefined;
+  if (!hasRunsToReport(slot.runs)) return;
   try {
-    const { title, body } = notificationCopy(pendingKind, pendingLocale, runs.label, runs.count);
-    closeLive();
-    const notification = new Notification({ id: RUNS_FINISHED_ID, title, body, silent: false });
+    const { title, body } = notificationCopy(kind, slot.locale, slot.runs.label, slot.runs.count);
+    closeLive(slot);
+    const notification = new Notification({ id: BANNER_ID[kind], title, body, silent: false });
     // Clicking is the strongest possible evidence that the user saw it, so it
     // both acts and resets. Resetting HERE as well as on window focus is not
     // redundant: `focusMainWindow` may find no window at all (macOS keeps the app
@@ -214,19 +226,17 @@ function flushRunsFinished(): void {
     // as "not guaranteed to be emitted in all cases", and on Windows it fires for
     // system timeout too — a banner ageing out into the Action Center unread
     // would reset the count in exactly the away-from-desk case this whole
-    // mechanism exists for. We also keep the handle after a close rather than
-    // dropping it there, so a banner the OS has merely tucked away can still be
-    // revoked when its replacement arrives.
+    // mechanism exists for.
     notification.show();
-    live = notification;
+    slot.live = notification;
   } catch {
     // Rule: an observation channel must never break the thing it observes.
-    live = undefined;
+    slot.live = undefined;
   }
 }
 
 /**
- * Record that one more run finished, and schedule the single banner that stands
+ * Record one more event of `kind`, and schedule the single banner that stands
  * for all of them. Returns whether this machine can show banners at all.
  *
  * NEVER THROWS. A machine with notifications turned off, a Linux session with no
@@ -236,8 +246,7 @@ function flushRunsFinished(): void {
  *
  * THE ANSWER IS "ACCEPTED", NOT "DRAWN". Because the draw is debounced, the only
  * honest synchronous answer is whether the platform has notifications and the
- * request was taken. The caller (`notify:show`) uses it for nothing more than
- * that, and the renderer treats a `false` the same way it always has — silently.
+ * request was taken.
  */
 export function showNotification(input: {
   kind: NotifyKind;
@@ -246,13 +255,14 @@ export function showNotification(input: {
 }): boolean {
   try {
     if (!Notification.isSupported()) return false;
-    pendingKind = input.kind;
-    pendingLocale = input.locale;
-    runs = addRunFinished(runs, input.label);
-    if (flushTimer === undefined) {
-      flushTimer = setTimeout(flushRunsFinished, COALESCE_MS);
+    const slot = slots[input.kind];
+    slot.locale = input.locale;
+    slot.runs = addRunFinished(slot.runs, input.label);
+    if (slot.flushTimer === undefined) {
+      const kind = input.kind;
+      slot.flushTimer = setTimeout(() => flush(kind), COALESCE_MS);
       // A pending banner must never be the reason the app is still running.
-      flushTimer.unref?.();
+      slot.flushTimer.unref?.();
     }
     return true;
   } catch {
@@ -280,12 +290,14 @@ export function showNotification(input: {
  * away-from-the-desk case that produced the report.
  */
 export function clearRunsFinished(): void {
-  if (flushTimer !== undefined) {
-    clearTimeout(flushTimer);
-    flushTimer = undefined;
+  for (const slot of Object.values(slots)) {
+    if (slot.flushTimer !== undefined) {
+      clearTimeout(slot.flushTimer);
+      slot.flushTimer = undefined;
+    }
+    slot.runs = NO_RUNS_FINISHED;
+    closeLive(slot);
   }
-  runs = NO_RUNS_FINISHED;
-  closeLive();
 }
 
 /**

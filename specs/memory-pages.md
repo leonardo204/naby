@@ -2,11 +2,11 @@
 id: memory-pages
 title: 기억 문서 — 기억을 주제별 문서와 일지로 묶어 사용자가 직접 관리한다
 type: design
-version: 0.11.2
+version: 0.11.3
 status: active
 scope: 지금의 사실 단위 기억(memory_items)을 그대로 두고, 그 위에 주제 문서·날짜별 일지·매 턴 읽는 요약 문서 둘·분류 규칙을 더하는 설계. 정본은 app.db에 둔다(2026-12-04 사용자 결정, A안). 모든 기억 변경의 수정 이력과 되돌리기, 설정 › 기억의 트리 화면과 문서 편집기, 기억 작업 세션의 새 작업(분류·일지), 주입 방식의 변경, 기존 기억 734개의 이전, Markdown 내보내기·들여오기, 조직 범위 문서, Aside 기억 가져오기, 의미 검색(로컬 임베딩)을 다룬다. 쓰기 게이트·근거 규칙·모델 검수·단계(단기·장기·고정)·보존 기간은 바꾸지 않는다.
-related: [memory-tiers, memory-worker, memory-auto-apply, user-instructions, phase-1_5-memory-contracts, phase-3-memory-hygiene, phase-3-continuous-learning, cross-project-context, settings-ia-reorg, multi-agent-chat, org-harness-sync, browser-access]
-updated: 2026-12-04
+related: [memory-tiers, memory-worker, memory-auto-apply, user-instructions, phase-1_5-memory-contracts, phase-3-memory-hygiene, phase-3-continuous-learning, cross-project-context, settings-ia-reorg, multi-agent-chat, org-harness-sync, browser-access, teams-graph]
+updated: 2026-12-16
 ---
 
 # 기억 문서
@@ -570,6 +570,7 @@ MP-M1과 M2만 끝나도 사용자는 지금의 기억을 문서 단위로 보�
 
 ## 변경 이력
 
+- 0.11.3 (2026-12-16) — Teams 방 노트(teams-graph §5b)는 기억 문서가 아니며 주입·회고·쓰기 게이트를 거치지 않는다(R-M1). 나에 관한 항목만 기억 후보로 올린다. Teams 대화 조각도 `memory_embeddings`에 `target_kind='teams_chunk'`로 색인한다(teams-graph §5c.3).
 - 0.11.2 (2026-12-04) — R91f의 원인을 바로잡았다: 데스크톱 앱의 내장 서버가 부팅 정리를 부르지 않았다. 내장 서버도 부르도록 고쳤다.
 - 0.11.1 (2026-12-04) — 사용자 요청: 고정 문서 `나`의 이름을 `사용자`로 바꿨다(화면 문구와 저장된 제목 모두. 사용자가 직접 바꾼 제목은 그대로 둔다).
 - 0.11.0 (2026-12-04) — 사용자 결정: 짝이 있는 Aside 문서는 `사용자`·`나비 작업 방식`·프로젝트 문서에 합친다(R91e). 한 번만 하는 단계는 문서를 처음 열 때도 확인한다(R91f).

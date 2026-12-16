@@ -404,6 +404,16 @@ const notifications = {
       locale: input.locale ?? 'en',
       label: input.label ?? '',
     }),
+  /** Report ONE turn that is paused on the user (a tool approval or a check-in
+   *  question). Same shape and same rules as `sessionDone`, but its own banner:
+   *  a run finishing must never overwrite the only notice that something is
+   *  blocked waiting for an answer. */
+  needsYou: (input: { locale?: 'en' | 'ko'; label?: string }): Promise<Result<{ shown: boolean }>> =>
+    ipcRenderer.invoke('notify:show', {
+      kind: 'needs-you',
+      locale: input.locale ?? 'en',
+      label: input.label ?? '',
+    }),
 };
 
 /**

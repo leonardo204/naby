@@ -52,6 +52,15 @@ function record(name: string, pass: boolean, evidence: string): void {
 
 // ---- (a) the renderer picks a message, it does not write one ---------------
 record(
+  '(a0) needs-you is its own catalogue entry with its own words, and is accepted',
+  isNotifyKind('needs-you') &&
+    notificationCopy('needs-you', 'ko', '배포 승인', 1).body === '확인이 필요해요: 배포 승인' &&
+    notificationCopy('needs-you', 'en', 'Deploy', 2).body.startsWith('2 conversations are waiting') &&
+    notificationCopy('needs-you', 'en', 'x', 1).title !== notificationCopy('session-done', 'en', 'x', 1).title,
+  `ko="${notificationCopy('needs-you', 'ko', '배포 승인', 1).body}"`,
+);
+
+record(
   '(a1) only the catalogue kind is accepted; anything else is refused, not defaulted',
   isNotifyKind('session-done') &&
     !isNotifyKind('anything-else') &&
@@ -247,23 +256,24 @@ record(
 );
 record(
   '(e2) the instance is RETAINED rather than dropped on the floor at show()',
-  /live\s*=\s*notification/.test(notificationsSrc) &&
-    /let live: Notification \| undefined/.test(notificationsSrc),
-  'live holds the one instance',
+  /slot\.live\s*=\s*notification/.test(notificationsSrc) &&
+    /live: Notification \| undefined/.test(notificationsSrc),
+  'each kind\'s slot holds its one instance',
 );
-const flushSrc = notificationsSrc.slice(notificationsSrc.indexOf('function flushRunsFinished'));
+const flushSrc = notificationsSrc.slice(notificationsSrc.indexOf('function flush('));
 record(
   '(e3) the old banner is closed BEFORE the replacement is posted — they share an id, so the other order would delete the replacement',
-  flushSrc.indexOf('closeLive()') < flushSrc.indexOf('new Notification(') &&
+  flushSrc.indexOf('closeLive(slot)') < flushSrc.indexOf('new Notification(') &&
     flushSrc.indexOf('new Notification(') < flushSrc.indexOf('notification.show()'),
-  `close@${flushSrc.indexOf('closeLive()')} < new@${flushSrc.indexOf(
+  `close@${flushSrc.indexOf('closeLive(slot)')} < new@${flushSrc.indexOf(
     'new Notification(',
   )} < show@${flushSrc.indexOf('notification.show()')}`,
 );
 record(
-  '(e4) every banner is posted under one fixed id, so the OS replaces instead of stacking',
-  /RUNS_FINISHED_ID\s*=\s*'[^']+'/.test(notificationsSrc) &&
-    /new Notification\(\{\s*id:\s*RUNS_FINISHED_ID/.test(notificationsSrc),
+  '(e4) every banner is posted under one fixed id PER KIND, so the OS replaces instead of stacking',
+  /'session-done':\s*'naby\.runs-finished'/.test(notificationsSrc) &&
+    /'needs-you':\s*'naby\.needs-you'/.test(notificationsSrc) &&
+    /new Notification\(\{\s*id:\s*BANNER_ID\[kind\]/.test(notificationsSrc),
   'macOS UNNotificationRequest.identifier / Windows toast Tag',
 );
 record(
@@ -281,8 +291,8 @@ record(
 record(
   '(e7) the draw is debounced, so a burst is one banner rather than one redraw per run',
   /COALESCE_MS\s*=\s*\d+/.test(notificationsSrc) &&
-    /setTimeout\(flushRunsFinished, COALESCE_MS\)/.test(notificationsSrc) &&
-    /flushTimer\.unref\?\.\(\)/.test(notificationsSrc),
+    /setTimeout\(\(\) => flush\(kind\), COALESCE_MS\)/.test(notificationsSrc) &&
+    /slot\.flushTimer\.unref\?\.\(\)/.test(notificationsSrc),
   `${notificationsSrc.match(/COALESCE_MS\s*=\s*(\d+)/)?.[1] ?? '?'}ms, unref'd so it never holds the app open`,
 );
 

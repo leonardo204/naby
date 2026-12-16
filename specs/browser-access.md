@@ -2,11 +2,11 @@
 id: browser-access
 title: 같은 PC의 브라우저에서 나비 쓰기 (원격 접속 1단계)
 type: design
-version: 0.3.3
+version: 0.3.4
 status: review
 scope: 나비 앱이 켜져 있는 동안 같은 PC의 웹 브라우저에서 나비 화면(세션·프로젝트·그룹·대화)을 쓰게 하는 진입 경로와 인증, 브라우저에서 쓸 수 없는 Electron 전용 기능의 처리. 다른 기기(폰·다른 PC)에서의 접속과 기기 간 동기화는 다루지 않는다.
-related: [remote-access, packaging-path-resolution, chat-connection-status, chat-message-queue, project-groups, session-context-management, telegram-chat, device-handoff, speech-input, mobile-ui]
-updated: 2026-12-10
+related: [remote-access, packaging-path-resolution, chat-connection-status, chat-message-queue, project-groups, session-context-management, telegram-chat, device-handoff, speech-input, mobile-ui, teams-graph]
+updated: 2026-12-16
 ---
 
 # 같은 PC의 브라우저에서 나비 쓰기 (원격 접속 1단계)
@@ -90,7 +90,7 @@ updated: 2026-12-10
   - 둘 다 활성이 아니면 앱이 OS 알림을 띄운다.
 - **R19** 판정은 서버가 한다. 각 화면(앱 창, 브라우저 탭)은 포커스·보임 상태가 바뀔 때, 그리고 20초마다 `POST /api/screen-presence`로 화면 종류(`app` | `browser`)·활성 여부·브라우저 알림 권한을 알린다. 턴 완료를 받은 화면은 `GET /api/screen-presence`로 "내가 띄울 차례인가"를 묻고, 서버는 모든 화면에 같은 기준으로 답한다. 기준은 활성이면서 알림을 띄울 수 있는 화면 가운데 가장 최근에 활성이 된 화면이다. 활성 화면이 없거나, 고른 브라우저가 60초 넘게 보고하지 않았으면 앱이 띄운다. (초안은 `/ws/global-state`로 싣는 안이었다. 공유 소켓에 보내기 기능이 없어 HTTP로 바꿨다. 판정 결과는 같다.)
 - **R20** 브라우저 알림 권한은 처음 브라우저로 들어왔을 때 묻지 않는다. 브라우저가 알림 대상으로 처음 뽑혔을 때, 또는 설정 → 브라우저 지원의 "브라우저 알림 켜기"를 눌렀을 때 묻는다. 권한이 없거나 거절됐으면 그 알림은 앱이 대신 띄운다.
-- **R21** 알림 문구는 지금처럼 정해진 목록에서 고른다. 브라우저 쪽도 같은 문구 키를 쓴다.
+- **R21** 알림 문구는 지금처럼 정해진 목록에서 고른다. 브라우저 쪽도 같은 문구 키를 쓴다. 승인·체크인 대기 알림("답을 기다려요")도 같은 판정과 문구 규칙을 따른다 → [Teams 연결 §8.1](teams-graph.md)
 
 ### 2.8 기록
 
@@ -130,6 +130,7 @@ updated: 2026-12-10
 
 ## 변경 이력
 
+- 0.3.4 (2026-12-16) — R21에 "답을 기다려요" 알림을 더했다(teams-graph §8.1).
 - 0.3.1 (2026-12-08) — 3단계 문서 device-handoff를 연결했다. R11(열린 탭 공유)은 3단계에서 화면마다 따로 두도록 바뀐다.
 - 0.3.0 (2026-12-07) — BA-1~BA-6을 구현했다. R12의 끊김 안내는 연결 상태 줄 대신 화면 위쪽 띠로, R19의 화면 상태 보고는 WebSocket 대신 `/api/screen-presence`로 바꿨다. 실기 확인(§6)은 남아 있다.
 - 0.2.1 (2026-12-07) — 2단계 문서 remote-access를 연결했다. 2단계에서 같은 Wi-Fi 접속은 뺐다.

@@ -30,7 +30,10 @@
  * The messages this app is allowed to put on the desktop. An enum, because the
  * renderer picks from it — a string it supplied would be a sentence it authored.
  */
-export type NotifyKind = 'session-done';
+export type NotifyKind = 'session-done' | 'needs-you';
+
+/** Every kind, in one place, so the guard below cannot drift from the type. */
+export const NOTIFY_KINDS: readonly NotifyKind[] = ['session-done', 'needs-you'];
 
 /** The two languages the app ships (shared/i18n). Anything else falls back to
  *  English rather than failing: a wrong-language banner is recoverable, no
@@ -75,6 +78,34 @@ const COPY: Record<
             : `자리를 비운 사이에 대화 ${count}개가 끝났어요.`;
         }
         return label ? `작업이 끝났어요: ${label}` : '자리를 비운 사이에 작업이 끝났어요.';
+      },
+    },
+  },
+  // A turn is PAUSED on the user: a tool approval or a check-in question. This
+  // is a different promise from 'session-done' — nothing finished; something is
+  // waiting, and it will time out if nobody answers — so it gets its own banner
+  // (its own OS identifier) rather than being folded into the finished count.
+  'needs-you': {
+    en: {
+      title: 'naby needs your answer',
+      body: (label, count) => {
+        if (count > 1) {
+          return label
+            ? `${count} conversations are waiting for you — latest: ${label}`
+            : `${count} conversations are waiting for your answer.`;
+        }
+        return label ? `Waiting for you: ${label}` : 'A conversation is waiting for your answer.';
+      },
+    },
+    ko: {
+      title: '나비가 답을 기다려요',
+      body: (label, count) => {
+        if (count > 1) {
+          return label
+            ? `대화 ${count}개가 답을 기다려요 — 마지막: ${label}`
+            : `대화 ${count}개가 답을 기다려요.`;
+        }
+        return label ? `확인이 필요해요: ${label}` : '확인이 필요한 대화가 있어요.';
       },
     },
   },
@@ -159,7 +190,7 @@ export function asNotifyLocale(raw: unknown): NotifyLocale {
  *  REFUSAL upstream, not a fallback: falling back would let a caller reach the
  *  catalogue by guessing. */
 export function isNotifyKind(raw: unknown): raw is NotifyKind {
-  return raw === 'session-done';
+  return typeof raw === 'string' && (NOTIFY_KINDS as readonly string[]).includes(raw);
 }
 
 /** The exact strings a given request produces. Pure — the whole point is that
