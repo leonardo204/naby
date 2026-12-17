@@ -91,11 +91,44 @@ jobs:
         run: npm run release:check-notes
 
   # ---------------------------------------------------------------------------
+  # One draft release per tag, made before any build publishes
+  # ---------------------------------------------------------------------------
+  # electron-builder creates the draft itself when none exists, and the three
+  # publishing jobs run in parallel — on v1.57.0 each made its own, three drafts
+  # for one tag, and mac-feed read the wrong one. Creating it here first means
+  # every build finds it and uploads into it (electron-publish reuses a draft
+  # whose tag matches). See scripts/release-draft.mjs.
+  #
+  # ALWAYS RUNS, publishing or not: a job that `needs:` a SKIPPED job is skipped
+  # too, which would turn every dry run into "build nothing". On a dry run only
+  # the test step runs.
+  release-draft:
+    name: Draft release (one per tag)
+    needs: release-notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test the draft plan
+        run: node --test scripts/release-draft.test.mjs
+
+      - name: Create or reuse the draft
+        if: github.event_name == 'push' || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: RELEASE_TAG="v$(node -p "require('./package.json').version")" node scripts/release-draft.mjs ensure
+
+  # ---------------------------------------------------------------------------
   # macOS — the only job that signs, notarises and staples
   # ---------------------------------------------------------------------------
   macos:
     name: macOS (dmg + zip, signed & notarised)
-    needs: release-notes
+    needs: [release-notes, release-draft]
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -262,7 +295,7 @@ jobs:
   # merges the two feeds and uploads the files.
   macos-intel:
     name: macOS Intel (dmg + zip, signed & notarised)
-    needs: release-notes
+    needs: [release-notes, release-draft]
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
@@ -452,6 +485,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v$(node -p "require('./package.json').version")"
+          # `gh release download <tag>` picks ONE release when several share the
+          # tag; stop with the ids instead of reading the wrong one (v1.57.0).
+          RELEASE_TAG="$TAG" node scripts/release-draft.mjs check
           mkdir -p arm
           gh release download "$TAG" -p latest-mac.yml -D arm
           node scripts/merge-mac-feed.mjs arm/latest-mac.yml intel/latest-mac.yml > latest-mac.yml
@@ -464,7 +500,7 @@ jobs:
   # ---------------------------------------------------------------------------
   windows:
     name: Windows (NSIS, unsigned)
-    needs: release-notes
+    needs: [release-notes, release-draft]
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -553,7 +589,7 @@ jobs:
   # ---------------------------------------------------------------------------
   linux:
     name: Linux (AppImage + deb)
-    needs: release-notes
+    needs: [release-notes, release-draft]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
