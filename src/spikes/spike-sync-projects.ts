@@ -355,6 +355,28 @@ async function main() {
     );
   }
 
+  // (p12) the status line's count matches what a pass actually sends
+  {
+    const { A } = await world();
+    A.store.upsertProject('/a/teams', { title: 'Teams' });
+    A.store.upsertProject('/a/p', {});
+    chat(A, '/a/teams', 'Briefing', [['x', 'y']]); // Teams: never sent
+    chat(A, '/tmp/work-folder', 'Loose', [['x', 'y']]); // not a project: never sent
+    A.store.createSession('p', 'Empty', '/a/p'); // no finished turn: not yet
+    chat(A, '/a/p', 'Real one', [['x', 'y']]);
+    chat(A, '/a/p', 'Real two', [['x', 'y']]);
+    await A.runner.runOnce(); // gives /a/p its id and sends the two
+    const after = A.runner.pendingCount();
+    A.store.appendMessage(A.store.syncListSessions().find((x) => x.title === 'Real one')!.sessionId, { role: 'user', content: 'more' } as never);
+    A.store.appendMessage(A.store.syncListSessions().find((x) => x.title === 'Real one')!.sessionId, { role: 'assistant', content: 'yes' } as never);
+    const changed = A.runner.pendingCount();
+    record(
+      '(p12) the unsent count is 0 after a pass (Teams, non-project folders and empty conversations never count) and 1 after one change',
+      after === 0 && changed === 1,
+      `after pass=${after} after a change=${changed}`,
+    );
+  }
+
   console.log('\n=== SPIKE-SYNC-PROJECTS — conversations and projects across devices ===\n');
   let all = true;
   for (const c of checks) {

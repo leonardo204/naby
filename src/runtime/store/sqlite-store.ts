@@ -5679,6 +5679,11 @@ export class SqliteStore implements Store, SyncStore {
     }));
   }
 
+  syncHasAssistant(sessionId: string): boolean {
+    this.assertOpen();
+    return !!this.db.prepare("SELECT 1 FROM messages WHERE session_id = ? AND role = 'assistant' LIMIT 1").get(sessionId);
+  }
+
   syncMessageTail(sessionId: string): { count: number; lastSeq: number } {
     this.assertOpen();
     const r = this.db.prepare('SELECT count(*) AS n, COALESCE(MAX(seq), -1) AS m FROM messages WHERE session_id = ?').get(sessionId) as

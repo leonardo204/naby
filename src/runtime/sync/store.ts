@@ -97,6 +97,8 @@ export interface SyncStore {
   /** Upsert a session's row from a received manifest. Messages untouched. */
   syncWriteSession(row: SyncSessionRow): void;
   syncReadMessages(sessionId: string, fromSeq?: number): SyncMessageRow[];
+  /** Whether a finished turn exists (one indexed row read). */
+  syncHasAssistant(sessionId: string): boolean;
   /** Row count and last seq, without reading payloads: the cheap "did it change". */
   syncMessageTail(sessionId: string): { count: number; lastSeq: number };
   /** Insert rows at their given seqs (they must not exist yet). */

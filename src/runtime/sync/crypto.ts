@@ -34,7 +34,11 @@ import {
   timingSafeEqual,
   type KeyObject,
 } from 'node:crypto';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip, gunzipSync, gzip, gzipSync } from 'node:zlib';
+
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 
 export const b64u = {
   enc: (b: Uint8Array): string => Buffer.from(b).toString('base64url'),
@@ -146,6 +150,49 @@ export function sealData(
   c.setAAD(aad(ctx.userId, ctx.id, keyVersion, ctx.rev));
   const body = Buffer.concat([c.update(gzipSync(plain)), c.final()]);
   return { data: b64u.enc(Buffer.concat([Buffer.from([DATA_FORMAT]), nonce, body, c.getAuthTag()])), keyVersion };
+}
+
+/**
+ * `sealData`, compressing on libuv's thread pool instead of the main thread.
+ * For conversation chunks: gzip of a megabyte takes tens of milliseconds, and
+ * a long conversation is many of them — done synchronously, a first upload
+ * held the app for 1.9 s at a time (measured on a real database). The
+ * encryption itself is fast and stays inline.
+ */
+export async function sealDataAsync(
+  k: SyncKeyBundle,
+  ctx: { userId: string; id: string; rev: number },
+  plain: Uint8Array,
+): Promise<{ data: string; keyVersion: number }> {
+  const keyVersion = currentKeyVersion(k);
+  const key = k.dataKeys.get(keyVersion)!;
+  const nonce = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', key, nonce);
+  c.setAAD(aad(ctx.userId, ctx.id, keyVersion, ctx.rev));
+  const body = Buffer.concat([c.update(await gzipAsync(plain)), c.final()]);
+  return { data: b64u.enc(Buffer.concat([Buffer.from([DATA_FORMAT]), nonce, body, c.getAuthTag()])), keyVersion };
+}
+
+/** `openData`, decompressing off the main thread (a received chunk can be a megabyte). */
+export async function openDataAsync(
+  k: SyncKeyBundle,
+  ctx: { userId: string; id: string; rev: number; keyVersion: number },
+  data: string,
+): Promise<Buffer> {
+  const raw = b64u.dec(data);
+  if (raw.length < 1 + 12 + 16 || raw[0] !== DATA_FORMAT) throw new SyncCryptoError('unknown data format');
+  const key = k.dataKeys.get(ctx.keyVersion);
+  if (!key) throw new SyncCryptoError(`no data key for version ${ctx.keyVersion}`);
+  const d = createDecipheriv('aes-256-gcm', key, raw.subarray(1, 13));
+  d.setAAD(aad(ctx.userId, ctx.id, ctx.keyVersion, ctx.rev));
+  d.setAuthTag(raw.subarray(raw.length - 16));
+  let plain: Buffer;
+  try {
+    plain = Buffer.concat([d.update(raw.subarray(13, raw.length - 16)), d.final()]);
+  } catch {
+    throw new SyncCryptoError('data failed authentication');
+  }
+  return gunzipAsync(plain);
 }
 
 export class SyncCryptoError extends Error {

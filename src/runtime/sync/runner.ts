@@ -41,7 +41,7 @@ import {
   type SessionManifest,
   type SyncPlain,
 } from './codec.js';
-import { itemId, openData, sealData, sha256Hex, type SyncKeyBundle } from './crypto.js';
+import { itemId, openDataAsync, sealData, sealDataAsync, sha256Hex, type SyncKeyBundle } from './crypto.js';
 import { mergeMeta, relate } from './merge.js';
 import { gitCommonId, normalizeGitRemote, randomCommonId } from './project-map.js';
 import {
@@ -113,6 +113,12 @@ const PURGE_META = 'purge';
  *  runs in the app's main process: a first sync of a large database must not
  *  hold it for seconds at a time (plan-naby 2.3). */
 const YIELD_EVERY = 25;
+/** ...and after about this much message text, whichever comes first: a few
+ *  long conversations weigh more than many short ones. */
+const YIELD_BYTES = 2 * 1024 * 1024;
+/** Changes per page received. A page is applied in one transaction; smaller
+ *  pages keep a first download on a new device from holding the database. */
+const RECEIVE_PAGE = 100;
 const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
 const MAX_PASSES = 3;
 const PUT_BODY_BUDGET = SYNC_LIMITS.bodyBytes - 512 * 1024;
@@ -205,7 +211,7 @@ export class SyncRunner {
     let cursor = Number(this.s.syncGetMeta(SYNC_META.cursor) ?? '0');
     let deferred = new Set<string>(JSON.parse(this.s.syncGetMeta(DEFERRED_META) ?? '[]') as string[]);
     for (;;) {
-      const page = await this.o.client.changes(cursor, SYNC_LIMITS.changesPage);
+      const page = await this.o.client.changes(cursor, RECEIVE_PAGE);
       if (page.epoch !== acc.epoch) {
         this.needsAnotherPass = true;
         return;
@@ -237,23 +243,37 @@ export class SyncRunner {
       const chunkRows = await this.fetchChunksFor(sessions.map((x) => x.m));
 
       const nextDeferred = new Set<string>();
+      // ONE TRANSACTION PER CONVERSATION, THE CURSOR LAST. Applying is
+      // idempotent (each item is compared with what is here), so a crash
+      // midway re-applies the page on the next pass and skips nothing; what
+      // matters is that the cursor never moves past data not yet stored. One
+      // transaction for the whole page held the app for 1.7 s on a first
+      // download of a real database; this way it yields between conversations.
       this.s.syncTransaction(() => {
         for (const { item, p } of projects) this.applyProject(item, p, links.get(p.commonId));
         // The trust list is the device module's; noted so it is not fetched again.
         for (const t of trusts) this.s.syncPutState({ itemId: t.id, kind: 'project', localRef: 'trust', rev: t.rev, hash: '' });
         for (const { item, l } of layouts) this.applyLayout(item, l);
-        for (const { item, m } of sessions) {
-          if (this.o.env.isRunning(m.sessionId)) {
-            nextDeferred.add(item.id);
-            continue;
-          }
-          const rows = this.assemble(m, chunkRows);
-          if (!rows) {
-            nextDeferred.add(item.id);
-            continue;
-          }
-          this.applySession(item, m, rows);
+      });
+      let bytes = 0;
+      for (const { item, m } of sessions) {
+        if (this.o.env.isRunning(m.sessionId)) {
+          nextDeferred.add(item.id);
+          continue;
         }
+        const rows = this.assemble(m, chunkRows);
+        if (!rows) {
+          nextDeferred.add(item.id);
+          continue;
+        }
+        this.s.syncTransaction(() => this.applySession(item, m, rows));
+        for (const r of rows) bytes += r.payload.length;
+        if (bytes > YIELD_BYTES) {
+          await yieldToLoop();
+          bytes = 0;
+        }
+      }
+      this.s.syncTransaction(() => {
         for (const d of deletes) this.applyRemoteDelete(d.id, d.rev);
         this.s.syncSetMeta(SYNC_META.cursor, String(page.next));
         this.s.syncSetMeta(DEFERRED_META, nextDeferred.size ? JSON.stringify([...nextDeferred]) : undefined);
@@ -276,7 +296,7 @@ export class SyncRunner {
       for (const it of res.items) {
         if (!this.o.keys.dataKeys.has(it.key_version)) throw new StaleKeyStop();
         try {
-          const plain = decodePlain(openData(this.o.keys, { userId: this.o.userId, id: it.id, rev: it.rev, keyVersion: it.key_version }, it.data));
+          const plain = decodePlain(await openDataAsync(this.o.keys, { userId: this.o.userId, id: it.id, rev: it.rev, keyVersion: it.key_version }, it.data));
           out.set(it.id, { id: it.id, rev: it.rev, plain });
         } catch (e) {
           if (e instanceof SyncFormatError && e.tooNew) this.report.tooNew++;
@@ -558,15 +578,28 @@ export class SyncRunner {
     this.s.syncSetMeta(PURGE_META, left.length ? JSON.stringify(left) : undefined);
   }
 
-  /** Conversations changed here and not sent yet (the status line's "3 waiting"). */
+  /**
+   * Conversations changed here and not sent yet (the status line's "3 waiting").
+   * From the cheap fingerprint only, never by reading messages: it runs on
+   * every status refresh, and on a device that never synced, hashing every
+   * conversation would hold the app for seconds (measured: 4.3 s on 158).
+   */
   pendingCount(): number {
     let n = 0;
     for (const row of this.s.syncListSessions()) {
+      // The same exclusions as localManifest, without reading messages: a
+      // placeholder (read only), a folder that is no synced project (Teams, a
+      // temporary work folder), a project switched off, no finished turn.
+      if (row.cwd) {
+        if (isPlaceholderCwd(row.cwd)) continue;
+        const p = this.projectRowByCwd(row.cwd);
+        if (!p || !p.enabled || p.dismissed) continue;
+      }
       const st = this.s.syncGetStateByRef('session', row.sessionId);
       const fp = parseBase(st?.base)?.fp;
       if (st?.hash && fp && fp === this.fingerprint(row.sessionId)) continue;
-      const lm = this.localManifest(row);
-      if (lm && lm.hash !== st?.hash) n++;
+      if (!this.s.syncHasAssistant(row.sessionId)) continue;
+      n++;
     }
     return n;
   }
@@ -798,23 +831,29 @@ export class SyncRunner {
     const work: { manifest: SessionManifest; hash: string; manifestPut: PutItem; chunkPuts: PutItem[] }[] = [];
     this.chunkPlains.clear();
     let seen = 0;
+    let bytes = 0;
     for (const row of this.s.syncListSessions()) {
-      if (++seen % YIELD_EVERY === 0) await yieldToLoop();
+      if (++seen % YIELD_EVERY === 0 || bytes > YIELD_BYTES) {
+        await yieldToLoop();
+        bytes = 0;
+      }
       if (this.o.env.isRunning(row.sessionId)) continue;
       const agreedState = this.s.syncGetStateByRef('session', row.sessionId);
       const fp = parseBase(agreedState?.base)?.fp;
       if (fp && agreedState!.hash && fp === this.fingerprint(row.sessionId)) continue; // unchanged since agreed
       const lm = this.localManifest(row);
       if (!lm) continue;
+      for (const f of lm.fresh) for (const r of f.rows) bytes += r.payload.length;
       const id = this.id('session', row.sessionId);
       const state = this.s.syncGetState(id);
       if (state && state.hash === lm.hash) continue;
-      const chunkPuts = lm.fresh.map((f) => {
+      const chunkPuts: PutItem[] = [];
+      for (const f of lm.fresh) {
         const id = this.id('chunk', row.sessionId, f.ref.hash);
         const plain: ChunkBody = { v: SYNC_FORMAT_VERSION, type: 'chunk', sessionId: row.sessionId, rows: f.rows };
         this.chunkPlains.set(id, plain);
-        return this.sealed(id, 'chunk', 0, plain);
-      });
+        chunkPuts.push(await this.sealedAsync(id, 'chunk', 0, plain));
+      }
       work.push({ manifest: lm.manifest, hash: lm.hash, manifestPut: this.sealed(id, 'record', state?.rev ?? 0, lm.manifest), chunkPuts });
     }
     if (work.length === 0) return;
@@ -830,7 +869,7 @@ export class SyncRunner {
         const r = chunkResults.get(c.id);
         if (r?.status === 'conflict') {
           const plain = this.chunkPlains.get(c.id)!;
-          const redo = this.sealed(c.id, 'chunk', r.rev, plain);
+          const redo = this.sealed(c.id, 'chunk', r.rev, plain); // rare: a resent deleted chunk
           w.chunkPuts[i] = redo;
           again.push({ at: i, put: redo });
         }
@@ -899,6 +938,12 @@ export class SyncRunner {
   private noteRefusal(r: PutResult): void {
     if (r.status === 'quota_exceeded') this.report.quotaExceeded = true;
     if (r.status === 'stale_key') this.report.staleKey = true;
+  }
+
+  private async sealedAsync(id: string, kind: 'chunk' | 'record', baseRev: number, plain: SyncPlain): Promise<PutItem> {
+    // JSON of a chunk can itself be a few MB: stringify, then compress off-thread.
+    const { data, keyVersion } = await sealDataAsync(this.o.keys, { userId: this.o.userId, id, rev: baseRev + 1 }, encodePlain(plain));
+    return { id, kind, base_rev: baseRev, key_version: keyVersion, data };
   }
 
   private sealed(id: string, kind: 'chunk' | 'record', baseRev: number, plain: SyncPlain): PutItem {

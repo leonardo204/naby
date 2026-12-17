@@ -428,6 +428,43 @@ async function main() {
     );
   }
 
+  // (s14) cut off at every request of a DOWNLOAD, a rerun ends the same
+  {
+    const probe = await world();
+    addProject(probe.A);
+    addProject(probe.B);
+    for (let i = 0; i < 4; i++) newChat(probe.A, `Down ${i}`, [[`q${i}`, `a${i}`], [`r${i}`, `s${i}`]]);
+    await probe.A.runner.runOnce();
+    const before = probe.server.requestCount;
+    await probe.B.runner.runOnce();
+    const steps = probe.server.requestCount - before;
+    const failures: string[] = [];
+    for (const mode of ['failBefore', 'dropAfter'] as const) {
+      for (let k = 1; k <= steps; k++) {
+        const w = await world();
+        addProject(w.A);
+        addProject(w.B);
+        for (let i = 0; i < 4; i++) newChat(w.A, `Down ${i}`, [[`q${i}`, `a${i}`], [`r${i}`, `s${i}`]]);
+        await w.A.runner.runOnce();
+        const start = w.server.requestCount;
+        w.server.faults = { [mode]: (n: number) => n === start + k };
+        try {
+          await w.B.runner.runOnce();
+        } catch {
+          /* cut off */
+        }
+        w.server.faults = {};
+        await w.B.runner.runOnce();
+        if (!sameMaps(transcripts(w.A), transcripts(w.B))) failures.push(`${mode}@${k}`);
+      }
+    }
+    record(
+      `(s14) cut off before or after each of the ${steps} download requests, a rerun gives the same conversations`,
+      failures.length === 0,
+      failures.length ? failures.join('; ') : `${steps * 2} interrupted downloads all converged`,
+    );
+  }
+
   console.log('\n=== SPIKE-SYNC-CORE — two devices through the fake Skill Hub ===\n');
   let allPass = true;
   for (const c of checks) {
