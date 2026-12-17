@@ -62,6 +62,8 @@ import {
   SYNC_META,
   type SyncItemKind,
   type SyncMessageRow,
+  type SyncParticipantRow,
+  type SyncUsageRow,
   type SyncProjectRow,
   type SyncSessionRow,
   type SyncStateRow,
@@ -5431,9 +5433,22 @@ export class SqliteStore implements Store, SyncStore {
 
   // -- device sync (SyncStore, schema v26) ---------------------------------
 
+  private syncTxDepth = 0;
+
+  /** One transaction; a nested call joins the outer one (a received page may
+   *  move a project, which is itself transactional). */
   syncTransaction<T>(fn: () => T): T {
     this.assertOpen();
+    if (this.syncTxDepth > 0) {
+      this.syncTxDepth++;
+      try {
+        return fn();
+      } finally {
+        this.syncTxDepth--;
+      }
+    }
     this.db.exec('BEGIN');
+    this.syncTxDepth = 1;
     try {
       const out = fn();
       this.db.exec('COMMIT');
@@ -5441,6 +5456,8 @@ export class SqliteStore implements Store, SyncStore {
     } catch (e) {
       this.db.exec('ROLLBACK');
       throw e;
+    } finally {
+      this.syncTxDepth = 0;
     }
   }
 
@@ -5683,9 +5700,99 @@ export class SqliteStore implements Store, SyncStore {
       .run(`engine.resume.${sessionId}`, `engine.resume.${sessionId.replace(/[\\%_]/g, (c) => `\\${c}`)}:%`);
   }
 
+  syncReadParticipants(sessionId: string): SyncParticipantRow[] {
+    this.assertOpen();
+    return (this.db
+      .prepare('SELECT agent_id, status, added_by, updated_at FROM session_participants WHERE session_id = ? ORDER BY agent_id')
+      .all(sessionId) as { agent_id: string; status: string; added_by: string; updated_at: number }[]).map((r) => ({
+      agentId: r.agent_id,
+      status: r.status,
+      addedBy: r.added_by,
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  syncWriteParticipants(sessionId: string, rows: readonly SyncParticipantRow[]): void {
+    this.assertOpen();
+    const up = this.db.prepare(
+      `INSERT INTO session_participants (session_id, agent_id, status, added_by, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(session_id, agent_id) DO UPDATE SET status = excluded.status, added_by = excluded.added_by, updated_at = excluded.updated_at
+       WHERE excluded.updated_at >= session_participants.updated_at`,
+    );
+    for (const r of rows) up.run(sessionId, r.agentId, r.status, r.addedBy, r.updatedAt);
+  }
+
+  syncReadUsage(sessionId: string): SyncUsageRow[] {
+    this.assertOpen();
+    return (this.db.prepare('SELECT * FROM usage WHERE session_id = ? ORDER BY seq').all(sessionId) as Record<string, string | number | null>[]).map(
+      (r) => {
+        const { session_id: _s, ...rest } = r;
+        void _s;
+        return { ...rest, seq: Number(rest.seq) } as SyncUsageRow;
+      },
+    );
+  }
+
+  syncReplaceUsage(sessionId: string, rows: readonly SyncUsageRow[]): void {
+    this.assertOpen();
+    this.db.prepare('DELETE FROM usage WHERE session_id = ?').run(sessionId);
+    const cols = (this.db.prepare('PRAGMA table_info(usage)').all() as { name: string }[]).map((c) => c.name).filter((c) => c !== 'session_id');
+    const ins = this.db.prepare(`INSERT INTO usage (session_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})`);
+    for (const r of rows) ins.run(sessionId, ...cols.map((c) => (r[c] === undefined ? null : r[c]) as string | number | null));
+  }
+
+  syncExtrasTail(sessionId: string): string {
+    this.assertOpen();
+    const p = this.db.prepare('SELECT count(*) AS n, COALESCE(MAX(updated_at), 0) AS m FROM session_participants WHERE session_id = ?').get(sessionId) as
+      | { n: number; m: number }
+      | undefined;
+    const u = this.db.prepare('SELECT count(*) AS n, COALESCE(MAX(seq), -1) AS m FROM usage WHERE session_id = ?').get(sessionId) as
+      | { n: number; m: number }
+      | undefined;
+    return `${p?.n ?? 0}:${p?.m ?? 0}:${u?.n ?? 0}:${u?.m ?? -1}`;
+  }
+
+  syncMoveProject(fromCwd: string, toCwd: string): void {
+    this.assertOpen();
+    if (fromCwd === toCwd) return;
+    if (this.db.prepare('SELECT 1 FROM projects WHERE cwd = ?').get(toCwd)) throw new Error('that folder is already a project');
+    const swap = (v: unknown): unknown =>
+      v === fromCwd ? toCwd : Array.isArray(v) ? v.map(swap) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x)])) : v;
+    this.syncTransaction(() => {
+      this.db.prepare('UPDATE projects SET cwd = ? WHERE cwd = ?').run(toCwd, fromCwd);
+      this.db.prepare('UPDATE sessions SET cwd = ? WHERE cwd = ?').run(toCwd, fromCwd);
+      for (const t of ['memory_items', 'memory_pages', 'memory_journal', 'harness_items']) {
+        this.db.prepare(`UPDATE ${t} SET scope_key = ? WHERE scope = 'project' AND scope_key = ?`).run(toCwd, fromCwd);
+      }
+      this.db.prepare('UPDATE todos SET project_cwd = ? WHERE project_cwd = ?').run(toCwd, fromCwd);
+      this.db.prepare('UPDATE sync_project_map SET local_cwd = ? WHERE local_cwd = ?').run(toCwd, fromCwd);
+      for (const key of ['sidebar.projectOrder', 'sidebar.projectGroups']) {
+        const raw = this.getSetting(key);
+        if (!raw || !raw.includes(fromCwd)) continue;
+        try {
+          this.setSetting(key, JSON.stringify(swap(JSON.parse(raw))));
+        } catch {
+          /* a broken value stays as it was */
+        }
+      }
+      const active = this.db
+        .prepare("SELECT key, value FROM settings WHERE key LIKE 'ui.activeSession.%'")
+        .all() as { key: string; value: string }[];
+      for (const r of active) {
+        if (!r.key.endsWith(`.${fromCwd}`) && r.key !== `ui.activeSession.${fromCwd}`) continue;
+        const next = r.key.slice(0, r.key.length - fromCwd.length) + toCwd;
+        this.db.prepare('DELETE FROM settings WHERE key = ?').run(r.key);
+        this.setSetting(next, r.value);
+      }
+    });
+  }
+
   syncRelinkSessions(fromCwd: string, toCwd: string): void {
     this.assertOpen();
     this.db.prepare('UPDATE sessions SET cwd = ? WHERE cwd = ?').run(toCwd, fromCwd);
+    // A received project's placeholder row has done its job once its
+    // conversations sit in a real folder's project.
+    if (fromCwd.startsWith('naby-sync:')) this.db.prepare('DELETE FROM projects WHERE cwd = ?').run(fromCwd);
   }
 
   /**

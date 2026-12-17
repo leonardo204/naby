@@ -34,6 +34,11 @@ export type SyncSessionRow = {
   reflection?: { lastSeq: number; reflectedAt: number };
 };
 
+/** One participant of a conversation (session_participants). */
+export type SyncParticipantRow = { agentId: string; status: string; addedBy: string; updatedAt: number };
+/** One usage record (the `usage` table's columns, by name). */
+export type SyncUsageRow = { seq: number } & Record<string, string | number | null>;
+
 export type SyncItemKind = 'session' | 'chunk' | 'project';
 
 export type SyncStateRow = {
@@ -103,6 +108,23 @@ export interface SyncStore {
   syncClearResume(sessionId: string): void;
   /** Point a project's sessions at a cwd (placeholder → folder, or back). */
   syncRelinkSessions(fromCwd: string, toCwd: string): void;
+
+  syncReadParticipants(sessionId: string): SyncParticipantRow[];
+  syncWriteParticipants(sessionId: string, rows: readonly SyncParticipantRow[]): void;
+  syncReadUsage(sessionId: string): SyncUsageRow[];
+  /** Replace a session's usage records with these. */
+  syncReplaceUsage(sessionId: string, rows: readonly SyncUsageRow[]): void;
+  /** Cheap change marker for participants and usage (for the fingerprint). */
+  syncExtrasTail(sessionId: string): string;
+
+  /**
+   * Move a project from one folder path to another everywhere it is named
+   * (plan-naby 2.3): the project row, its sessions, project-scoped memory,
+   * memory pages and journal, harness items, todos, the sidebar order and
+   * groups, and the active-session keys. One transaction. `memory_revisions`
+   * keeps its history as written. Refuses when `toCwd` is already a project.
+   */
+  syncMoveProject(fromCwd: string, toCwd: string): void;
 }
 
 /** Meta keys. */

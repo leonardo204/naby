@@ -36,6 +36,7 @@ import {
   SyncFormatError,
   type ChunkBody,
   type ChunkRef,
+  type LayoutRecord,
   type ProjectRecord,
   type SessionManifest,
   type SyncPlain,
@@ -67,7 +68,13 @@ export type SyncEnv = {
   createChatFolder?(title: string | undefined): string;
   /** The title of a conversation split off because two devices continued it. */
   forkTitle?(title: string | undefined): string;
+  /** The sidebar's order and groups, by folder (the shell owns their format). */
+  readLayout?(): SidebarLayout;
+  /** Apply a received layout; projects it does not name keep their place. */
+  writeLayout?(layout: SidebarLayout): void;
 };
+
+export type SidebarLayout = { order: string[]; groups: { id: string; name: string; collapsed: boolean; cwds: string[] }[] };
 
 export type SyncReport = {
   received: number;
@@ -80,6 +87,9 @@ export type SyncReport = {
   oversize: number;
   quotaExceeded: boolean;
   staleKey: boolean;
+  /** Folders whose conversations changed here, and whether projects appeared. */
+  changedCwds: string[];
+  projectsChanged: boolean;
 };
 
 export type SyncRunnerOptions = {
@@ -135,7 +145,20 @@ export class SyncRunner {
   async runOnce(): Promise<SyncReport> {
     if (this.busy) throw new Error('a sync pass is already running');
     this.busy = true;
-    this.report = { received: 0, sent: 0, forked: [], deferred: 0, deletedHere: 0, deletedThere: 0, tooNew: 0, oversize: 0, quotaExceeded: false, staleKey: false };
+    this.report = {
+      received: 0,
+      sent: 0,
+      forked: [],
+      deferred: 0,
+      deletedHere: 0,
+      deletedThere: 0,
+      tooNew: 0,
+      oversize: 0,
+      quotaExceeded: false,
+      staleKey: false,
+      changedCwds: [],
+      projectsChanged: false,
+    };
     try {
       for (let pass = 0; pass < MAX_PASSES; pass++) {
         this.needsAnotherPass = false;
@@ -191,11 +214,16 @@ export class SyncRunner {
       const sessions: { item: Fetched; m: SessionManifest }[] = [];
       const projects: { item: Fetched; p: ProjectRecord }[] = [];
       const trusts: Fetched[] = [];
+      const layouts: { item: Fetched; l: LayoutRecord }[] = [];
       for (const f of fetched.values()) {
         if (f.plain.type === 'session') sessions.push({ item: f, m: f.plain });
         else if (f.plain.type === 'project') projects.push({ item: f, p: f.plain });
         else if (f.plain.type === 'trust') trusts.push(f);
+        else if (f.plain.type === 'layout') layouts.push({ item: f, l: f.plain });
       }
+      // Most recently used first: on a first sync the conversations in use now
+      // are there before the old ones (plan-naby 2.3).
+      sessions.sort((a, b) => b.m.meta.lastUsedAt - a.m.meta.lastUsedAt);
       // Folders for received projects are found or made before the transaction.
       const links = await this.resolveProjectLinks(projects.map((x) => x.p));
       // Chunks the local rows do not already match.
@@ -206,6 +234,7 @@ export class SyncRunner {
         for (const { item, p } of projects) this.applyProject(item, p, links.get(p.commonId));
         // The trust list is the device module's; noted so it is not fetched again.
         for (const t of trusts) this.s.syncPutState({ itemId: t.id, kind: 'project', localRef: 'trust', rev: t.rev, hash: '' });
+        for (const { item, l } of layouts) this.applyLayout(item, l);
         for (const { item, m } of sessions) {
           if (this.o.env.isRunning(m.sessionId)) {
             nextDeferred.add(item.id);
@@ -317,11 +346,28 @@ export class SyncRunner {
       idKind: p.idKind,
       chatOnly: p.chatOnly,
     });
-    if (localCwd) {
-      const exists = this.s.listProjects().some((x) => x.cwd === localCwd);
-      if (!exists) this.s.upsertProject(localCwd, { ...(p.title ? { title: p.title } : {}) });
-      if (!prev?.localCwd) this.s.syncRelinkSessions(placeholderCwd(p.commonId), localCwd);
+    const base = (() => {
+      const st = this.s.syncGetState(item.id);
+      return st?.base ? (JSON.parse(st.base) as ProjectRecord) : undefined;
+    })();
+    const placeholder = placeholderCwd(p.commonId);
+    const rowCwd = localCwd ?? placeholder;
+    const existing = this.s.listProjects().find((x) => x.cwd === rowCwd);
+    if (!existing) {
+      if (localCwd && this.s.listProjects().some((x) => x.cwd === placeholder)) this.s.syncMoveProject(placeholder, localCwd);
+      else this.s.upsertProject(rowCwd, { ...(p.title ? { title: p.title } : {}), ...(p.pinned ? { pinned: true } : {}) });
+      this.report.projectsChanged = true;
+    } else {
+      // Fields the other device changed since we last agreed.
+      const patch: { title?: string; pinned?: boolean } = {};
+      if (p.title !== undefined && p.title !== base?.title && p.title !== existing.title) patch.title = p.title;
+      if ((p.pinned ?? false) !== (base?.pinned ?? false) && (p.pinned ?? false) !== (existing.pinned ?? false)) patch.pinned = p.pinned ?? false;
+      if (Object.keys(patch).length > 0) {
+        this.s.upsertProject(rowCwd, patch);
+        this.report.projectsChanged = true;
+      }
     }
+    if (localCwd && !prev?.localCwd) this.s.syncRelinkSessions(placeholder, localCwd);
     this.s.syncPutState({ itemId: item.id, kind: 'project', localRef: p.commonId, rev: item.rev, hash: projectHash(p), base: JSON.stringify(p) });
     this.report.received++;
   }
@@ -346,18 +392,25 @@ export class SyncRunner {
         base: JSON.stringify({ ...m, fp: this.fingerprint(m.sessionId) }),
       });
     this.report.received++;
+    const touched = this.cwdForProject(m.projectId) ?? local?.cwd;
+    if (touched && !this.report.changedCwds.includes(touched)) this.report.changedCwds.push(touched);
     if (!local) {
       this.s.syncWriteSession(rowFromMeta(m.sessionId, m.meta, this.cwdForProject(m.projectId)));
       this.s.syncInsertMessages(m.sessionId, remoteRows);
+      if (m.participants?.length) this.s.syncWriteParticipants(m.sessionId, m.participants);
+      if (m.usage?.length) this.s.syncReplaceUsage(m.sessionId, m.usage);
       agree();
       return;
     }
+    // Participants: per person, the later change wins (the store compares).
+    if (m.participants?.length) this.s.syncWriteParticipants(m.sessionId, m.participants);
     const localRows = this.s.syncReadMessages(m.sessionId);
     const base = parseBase(state?.base)?.meta;
     const cwd = local.cwd ?? this.cwdForProject(m.projectId);
     const rel = relate(localRows, remoteRows);
     if (rel.kind === 'diverged') {
       this.fork(local, localRows);
+      this.s.syncReplaceUsage(m.sessionId, m.usage ?? []);
       this.s.syncTruncateMessages(m.sessionId, rel.common);
       this.s.syncInsertMessages(m.sessionId, remoteRows.slice(rel.common));
       // The server's copy is the conversation now; its fields win, its learning
@@ -371,6 +424,8 @@ export class SyncRunner {
       this.s.syncInsertMessages(m.sessionId, remoteRows.slice(rel.common));
       this.s.syncClearResume(m.sessionId);
     }
+    // Usage follows the transcript: the longer side's records are the whole set.
+    if (rel.kind !== 'local-ahead' && m.usage) this.s.syncReplaceUsage(m.sessionId, m.usage);
     const merged = mergeMeta(base, metaOf(local), m.meta);
     this.s.syncWriteSession(rowFromMeta(m.sessionId, merged, cwd));
     agree();
@@ -381,6 +436,8 @@ export class SyncRunner {
     const title = this.o.env.forkTitle?.(local.title) ?? `${local.title ?? 'Conversation'} (continued on another device)`;
     this.s.syncWriteSession({ ...local, sessionId: newId, title });
     this.s.syncInsertMessages(newId, rows);
+    this.s.syncReplaceUsage(newId, this.s.syncReadUsage(local.sessionId));
+    this.s.syncWriteParticipants(newId, this.s.syncReadParticipants(local.sessionId));
     this.report.forked.push(newId);
   }
 
@@ -419,6 +476,7 @@ export class SyncRunner {
   private async send(): Promise<void> {
     await this.sendTombstones();
     await this.sendProjects();
+    await this.sendLayout();
     await this.sendSessions();
   }
 
@@ -456,6 +514,7 @@ export class SyncRunner {
   private async ensureProjectRows(): Promise<void> {
     const rows = this.s.syncListProjects();
     for (const p of this.s.listProjects()) {
+      if (isPlaceholderCwd(p.cwd)) continue; // a received project waiting for its folder
       const info = this.o.env.projectInfo(p.cwd);
       if (info.excluded) continue;
       if (rows.some((r) => r.localCwd === p.cwd)) continue;
@@ -497,7 +556,8 @@ export class SyncRunner {
       const norm = g ? normalizeGitRemote(g.remote) : undefined;
       if (g && norm) git = { remote: norm, relPath: g.relPath };
     }
-    const title = row.localCwd ? (this.s.listProjects().find((p) => p.cwd === row.localCwd)?.title ?? row.title) : row.title;
+    const local = row.localCwd ? this.s.listProjects().find((p) => p.cwd === row.localCwd) : undefined;
+    const title = local?.title ?? row.title;
     return {
       v: SYNC_FORMAT_VERSION,
       type: 'project',
@@ -506,6 +566,7 @@ export class SyncRunner {
       enabled: row.enabled,
       idKind: row.idKind,
       chatOnly: row.chatOnly,
+      ...(local?.pinned ? { pinned: true } : {}),
       ...(git ? { git } : {}),
     };
   }
@@ -534,6 +595,69 @@ export class SyncRunner {
     }
   }
 
+  // ---- the sidebar layout ----------------------------------------------------
+
+  private commonIdOfCwd(cwd: string): string | undefined {
+    for (const r of this.s.syncListProjects()) if (r.localCwd === cwd || placeholderCwd(r.commonId) === cwd) return r.commonId;
+    return undefined;
+  }
+  private cwdOfCommonId(id: string): string | undefined {
+    const r = this.projectRowById(id);
+    if (!r) return undefined;
+    return r.localCwd ?? (this.s.listProjects().some((p) => p.cwd === placeholderCwd(id)) ? placeholderCwd(id) : undefined);
+  }
+
+  private localLayout(): LayoutRecord | undefined {
+    const l = this.o.env.readLayout?.();
+    if (!l) return undefined;
+    const map = (cwds: string[]) => cwds.map((c) => this.commonIdOfCwd(c)).filter((x): x is string => !!x);
+    return {
+      v: SYNC_FORMAT_VERSION,
+      type: 'layout',
+      order: map(l.order),
+      groups: l.groups.map((g) => ({ id: g.id, name: g.name, collapsed: g.collapsed, members: map(g.cwds) })),
+    };
+  }
+
+  private applyLayout(item: Fetched, remote: LayoutRecord): void {
+    const state = this.s.syncGetState(item.id);
+    const local = this.localLayout();
+    // Changed here since we last agreed: keep ours; the send makes it the later edit.
+    const changedHere = !!local && !!state && projectHash(local as never) !== state.hash;
+    if (!changedHere && this.o.env.writeLayout) {
+      const map = (ids: string[]) => ids.map((i) => this.cwdOfCommonId(i)).filter((x): x is string => !!x);
+      this.o.env.writeLayout({
+        order: map(remote.order),
+        groups: remote.groups.map((g) => ({ id: g.id, name: g.name, collapsed: g.collapsed, cwds: map(g.members) })),
+      });
+      this.report.projectsChanged = true;
+    }
+    this.s.syncPutState({
+      itemId: item.id,
+      kind: 'project',
+      localRef: 'layout',
+      rev: item.rev,
+      hash: changedHere ? state!.hash : projectHash(remote as never),
+      base: JSON.stringify(remote),
+    });
+    if (changedHere) this.needsAnotherPass = true;
+  }
+
+  private async sendLayout(): Promise<void> {
+    const local = this.localLayout();
+    if (!local) return;
+    const id = this.id('layout', 'sidebar');
+    const hash = projectHash(local as never);
+    const state = this.s.syncGetState(id);
+    if (state?.hash === hash) return;
+    const r = (await this.putAll([this.sealed(id, 'record', state?.rev ?? 0, local)])).get(id);
+    if (r?.status === 'ok') {
+      this.s.syncPutState({ itemId: id, kind: 'project', localRef: 'layout', rev: r.rev, hash, base: JSON.stringify(local) });
+      this.report.sent++;
+    } else if (r?.status === 'conflict') this.needsAnotherPass = true;
+    else if (r) this.noteRefusal(r);
+  }
+
   /** This device's manifest for a session, or undefined when it does not sync. */
   private localManifest(row: SyncSessionRow): { manifest: SessionManifest; hash: string; fresh: { ref: ChunkRef; rows: SyncMessageRow[] }[] } | undefined {
     let projectId: string | undefined;
@@ -555,6 +679,8 @@ export class SyncRunner {
       ...(projectId ? { projectId } : {}),
       meta: metaOf(row),
       chunks,
+      participants: this.s.syncReadParticipants(row.sessionId),
+      usage: this.s.syncReadUsage(row.sessionId),
     };
     return { manifest, hash: manifestHash(manifest), fresh };
   }
@@ -641,7 +767,9 @@ export class SyncRunner {
     const row = this.s.syncReadSession(sessionId);
     if (!row) return undefined;
     const tail = this.s.syncMessageTail(sessionId);
-    return sha256Hex(JSON.stringify([metaOf(row), row.cwd ?? '', this.projectRowByCwd(row.cwd ?? '')?.enabled ?? null, tail.count, tail.lastSeq]));
+    return sha256Hex(
+      JSON.stringify([metaOf(row), row.cwd ?? '', this.projectRowByCwd(row.cwd ?? '')?.enabled ?? null, tail.count, tail.lastSeq, this.s.syncExtrasTail(sessionId)]),
+    );
   }
 
   private noteRefusal(r: PutResult): void {
@@ -679,4 +807,25 @@ export class SyncRunner {
     await flush();
     return out;
   }
+}
+
+/**
+ * LINK A RECEIVED PROJECT TO A FOLDER ON THIS DEVICE (plan-naby 2.3). Until
+ * then its conversations sit under a placeholder and are read only. Linking
+ * moves every place the placeholder is named to the folder, in one
+ * transaction. A folder that is already a project is refused: merging two
+ * projects needs the user's say, and their memories may conflict (§3).
+ */
+export function linkProjectFolder(store: Store & SyncStore, commonId: string, folder: string): void {
+  const row = store.syncListProjects().find((r) => r.commonId === commonId);
+  if (!row) throw new Error('no such synced project');
+  if (row.localCwd) throw new Error('the project already has a folder on this device');
+  if (store.listProjects().some((p) => p.cwd === folder)) throw new Error('that folder is already a project');
+  store.syncTransaction(() => {
+    const placeholder = placeholderCwd(commonId);
+    if (store.listProjects().some((p) => p.cwd === placeholder)) store.syncMoveProject(placeholder, folder);
+    else store.upsertProject(folder, { ...(row.title ? { title: row.title } : {}) });
+    store.syncRelinkSessions(placeholder, folder);
+    store.syncPutProject({ ...row, localCwd: folder });
+  });
 }

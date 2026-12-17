@@ -17,7 +17,7 @@
 // understands does not store the item and asks for an update (§7).
 
 import { lp, sha256Hex } from './crypto.js';
-import type { SyncMessageRow, SyncSessionRow } from './store.js';
+import type { SyncMessageRow, SyncParticipantRow, SyncSessionRow, SyncUsageRow } from './store.js';
 
 export const SYNC_FORMAT_VERSION = 1;
 
@@ -50,6 +50,10 @@ export type SessionManifest = {
   projectId?: string;
   meta: SessionMeta;
   chunks: ChunkRef[];
+  /** Who takes part (session_participants). */
+  participants?: SyncParticipantRow[];
+  /** Token usage per turn (the `usage` table). */
+  usage?: SyncUsageRow[];
 };
 
 export type ChunkBody = { v: number; type: 'chunk'; sessionId: string; rows: SyncMessageRow[] };
@@ -62,6 +66,7 @@ export type ProjectRecord = {
   enabled: boolean;
   idKind: 'git' | 'random';
   chatOnly: boolean;
+  pinned?: boolean;
   /** For git projects: the normalized remote and the path inside the repo. */
   git?: { remote: string; relPath: string };
 };
@@ -79,7 +84,18 @@ export type TrustRecord = {
   recoveryPublicKey: string;
 };
 
-export type SyncPlain = SessionManifest | ChunkBody | ProjectRecord | TrustRecord;
+/**
+ * THE SIDEBAR'S ORDER AND GROUPS (plan-naby 2.3), by project common id. One
+ * record for the account; the later edit wins (§5.4: settings).
+ */
+export type LayoutRecord = {
+  v: number;
+  type: 'layout';
+  order: string[];
+  groups: { id: string; name: string; collapsed: boolean; members: string[] }[];
+};
+
+export type SyncPlain = SessionManifest | ChunkBody | ProjectRecord | TrustRecord | LayoutRecord;
 
 /** The hash of a run of rows: what makes a chunk's identity. */
 export function rowsHash(rows: readonly SyncMessageRow[]): string {
@@ -207,6 +223,6 @@ export function decodePlain(raw: Buffer): SyncPlain {
   const o = j as { v?: unknown; type?: unknown };
   if (typeof o.v !== 'number') throw new SyncFormatError('item has no format version');
   if (o.v > SYNC_FORMAT_VERSION) throw new SyncFormatError(`item format ${o.v} is newer than ${SYNC_FORMAT_VERSION}`, true);
-  if (o.type !== 'session' && o.type !== 'chunk' && o.type !== 'project' && o.type !== 'trust') throw new SyncFormatError('unknown item type');
+  if (o.type !== 'session' && o.type !== 'chunk' && o.type !== 'project' && o.type !== 'trust' && o.type !== 'layout') throw new SyncFormatError('unknown item type');
   return j as SyncPlain;
 }

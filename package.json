@@ -115,6 +115,7 @@
     "spike:sync-crypto": "tsx src/spikes/spike-sync-crypto.ts",
     "spike:sync-core": "tsx src/spikes/spike-sync-core.ts",
     "spike:sync-device": "tsx src/spikes/spike-sync-device.ts",
+    "spike:sync-projects": "tsx src/spikes/spike-sync-projects.ts",
     "spike:voice": "tsx src/spikes/spike-voice.ts",
     "spike:bg-agent-tools": "tsx src/spikes/spike-bg-agent-tools.ts",
     "spike:mcp-shutdown": "tsx src/spikes/spike-mcp-shutdown.ts",
