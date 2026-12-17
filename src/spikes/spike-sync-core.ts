@@ -28,6 +28,7 @@ import { newDeviceKeyPair, newKeyBundle, newRecoveryCode, recoveryMaterial, wrap
 import { FakeSyncServer } from '../runtime/sync/fake-server.js';
 import { SyncRunner, type SyncEnv } from '../runtime/sync/runner.js';
 import { SYNC_META } from '../runtime/sync/store.js';
+import { itemId as itemIdOf } from '../runtime/sync/crypto.js';
 
 type Check = { name: string; pass: boolean; evidence: string };
 const checks: Check[] = [];
@@ -83,6 +84,7 @@ async function world() {
   const A = make('A', '/home/a/work/app', REMOTE, tokA);
   const B = make('B', 'D:/code/app', REMOTE_HTTPS, tokB);
   return { server, keys, A, B, make, tokA };
+  void (null as unknown as SyncKeyBundle);
 }
 
 function addProject(d: Device, cwd = d.projectCwd) {
@@ -321,6 +323,60 @@ async function main() {
       '(s9) a session running a turn is not sent; one running here is not changed until it ends',
       notSent && notChanged && B.store.syncReadMessages(sid).length === 4,
       `notSent=${notSent} notChanged=${notChanged} final=${B.store.syncReadMessages(sid).length}`,
+    );
+  }
+
+  // (s10) deleted there with its chunks, changed here: every chunk goes up
+  // again, a deleted one on its current rev (§9.3), and B gets it whole.
+  {
+    const { A, B, server, keys } = await world();
+    addProject(A);
+    addProject(B);
+    const sid = newChat(A, 'Resent', [['p', 'q']]);
+    await A.runner.runOnce();
+    const objs = JSON.parse(server.dump('u1')).objects as { id: string; kind: string; rev: number }[];
+    const recordId = itemIdOf(keys, 'session', sid);
+    const client = (A.runner as unknown as { o: { client: SyncClient } }).o.client;
+    // Another device deleted it, chunks too.
+    const del = await client.putObjects(
+      objs.filter((o) => o.kind === 'chunk' || o.id === recordId).map((o) => ({ id: o.id, kind: o.kind as 'chunk' | 'record', base_rev: o.rev, deleted: true as const })),
+    );
+    say(A, sid, 'still here', 'yes');
+    const before = server.log.length;
+    await A.runner.runOnce();
+    const reput = server.log.slice(before).filter((l) => l.path === '/objects/put').length;
+    await B.runner.runOnce();
+    void reput;
+    record(
+      '(s10) deleted there with its chunks, changed here: the conversation goes up again whole and B gets all of it',
+      del.results.every((r) => r.status === 'ok') && B.store.syncReadMessages(sid).length === 4,
+      `deleted=${del.results.length} B=${B.store.syncReadMessages(sid).length}`,
+    );
+  }
+
+  // (s11) the very same chunk, deleted on the server, is sent again: the server
+  // answers conflict to base_rev 0 (§9.3) and the runner resends on that rev.
+  {
+    const { A, B, server, keys } = await world();
+    addProject(A);
+    addProject(B);
+    const sid = newChat(A, 'Same chunk', [['x', 'y']]);
+    await A.runner.runOnce();
+    const chunk = (JSON.parse(server.dump('u1')).objects as { id: string; kind: string; rev: number }[]).find((o) => o.kind === 'chunk')!;
+    const client = (A.runner as unknown as { o: { client: SyncClient } }).o.client;
+    await client.putObjects([{ id: chunk.id, kind: 'chunk', base_rev: chunk.rev, deleted: true }]);
+    // A forgets which chunks were agreed (its manifest is still on the server).
+    const st = A.store.syncGetState(itemIdOf(keys, 'session', sid))!;
+    A.store.syncPutState({ itemId: st.itemId, kind: st.kind, localRef: st.localRef, rev: st.rev, hash: '' });
+    const before = server.log.length;
+    await A.runner.runOnce();
+    const results = server.log.slice(before).filter((l) => l.path === '/objects/put').length;
+    const after = (JSON.parse(server.dump('u1')).objects as { id: string; rev: number; data: unknown }[]).find((o) => o.id === chunk.id)!;
+    await B.runner.runOnce();
+    record(
+      '(s11) a deleted chunk sent again with base_rev 0 gets conflict and is resent on its rev; B reads it',
+      after.data !== null && after.rev === chunk.rev + 2 && results === 3 && B.store.syncReadMessages(sid).length === 2,
+      `chunk rev ${chunk.rev}→${after.rev} puts=${results} B=${B.store.syncReadMessages(sid).length}`,
     );
   }
 

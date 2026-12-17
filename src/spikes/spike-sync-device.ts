@@ -333,6 +333,38 @@ async function main() {
     );
   }
 
+  // (d6) behaviour agreed with Skill Hub (contract 0.3.2)
+  {
+    // A fresh account: the attempts above already used this hour's tries.
+    const server2 = new FakeSyncServer();
+    const first = deviceOn(server2, server2.issueToken('u2'));
+    first.vault.setup = prepareFirstDevice();
+    await createFirstDevice(first.client, first.vault.setup, { name: 'X', platform: 'darwin' });
+    const G = deviceOn(server2, server2.issueToken('u2'));
+    G.vault.userId = 'u2';
+    G.vault.device = await requestDevice(G.client, { name: 'G', platform: 'darwin' });
+    const wrong = recoveryMaterial(newRecoveryCodeForTest());
+    const codes: string[] = [];
+    let action = '';
+    for (let i = 0; i < 6; i++) {
+      try {
+        await (i % 2 === 0 ? G.client.recoveryOpen(wrong.auth) : G.client.recoveryActivate({ recovery_auth: wrong.auth, wrapped_keys: 'x', key_version: 1 }));
+        codes.push('ok');
+      } catch (e) {
+        if (e instanceof SyncApiError) {
+          codes.push(`${e.status}:${e.code}`);
+          if (i === 0) action = e.action;
+        }
+      }
+    }
+    const acct = await first.client.account();
+    record(
+      '(d6) a wrong recovery code is 403 recovery_denied (not a reason to stop sync); open and activate count one each, 5 an hour; epoch is a string',
+      codes.slice(0, 5).every((c) => c === '403:recovery_denied') && codes[5] === '429:rate_limited' && action === 'fail' && typeof acct.epoch === 'string',
+      `codes=${codes.join(',')} action=${action} epoch=${typeof acct.epoch}`,
+    );
+  }
+
   // (d5) nothing secret in the databases
   {
     for (const s of stores) s.close();
@@ -359,6 +391,9 @@ async function main() {
   process.exit(allPass ? 0 : 1);
 }
 
+function newRecoveryCodeForTest(): string {
+  return '0'.repeat(32);
+}
 function readPub(s: SyncSecrets): string {
   return importPrivateKey(s.device!.privateKey).publicKey;
 }

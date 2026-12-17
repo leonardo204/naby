@@ -116,6 +116,8 @@ export class SyncRunner {
   private busy = false;
   private needsAnotherPass = false;
   private report!: SyncReport;
+  /** This send's chunk bodies by item id, to reseal one on a conflict. */
+  private readonly chunkPlains = new Map<string, ChunkBody>();
 
   constructor(private readonly o: SyncRunnerOptions) {}
 
@@ -398,7 +400,10 @@ export class SyncRunner {
     // delete's rev lets the next send put the conversation back.
     const changed = this.localManifest(local)?.hash !== state.hash;
     if (changed) {
-      this.s.syncPutState({ ...state, rev, hash: '' });
+      // The server dropped this conversation's chunks with it: forget the
+      // agreed chunk list so every chunk is sent again (a deleted chunk
+      // answers conflict and is resent on its rev).
+      this.s.syncPutState({ itemId: state.itemId, kind: state.kind, localRef: state.localRef, rev, hash: '' });
       this.needsAnotherPass = true;
       return;
     }
@@ -556,6 +561,7 @@ export class SyncRunner {
 
   private async sendSessions(): Promise<void> {
     const work: { manifest: SessionManifest; hash: string; manifestPut: PutItem; chunkPuts: PutItem[] }[] = [];
+    this.chunkPlains.clear();
     let seen = 0;
     for (const row of this.s.syncListSessions()) {
       if (++seen % YIELD_EVERY === 0) await yieldToLoop();
@@ -568,15 +574,33 @@ export class SyncRunner {
       const id = this.id('session', row.sessionId);
       const state = this.s.syncGetState(id);
       if (state && state.hash === lm.hash) continue;
-      const chunkPuts = lm.fresh.map((f) =>
-        this.sealed(this.id('chunk', row.sessionId, f.ref.hash), 'chunk', 0, { v: SYNC_FORMAT_VERSION, type: 'chunk', sessionId: row.sessionId, rows: f.rows }),
-      );
+      const chunkPuts = lm.fresh.map((f) => {
+        const id = this.id('chunk', row.sessionId, f.ref.hash);
+        const plain: ChunkBody = { v: SYNC_FORMAT_VERSION, type: 'chunk', sessionId: row.sessionId, rows: f.rows };
+        this.chunkPlains.set(id, plain);
+        return this.sealed(id, 'chunk', 0, plain);
+      });
       work.push({ manifest: lm.manifest, hash: lm.hash, manifestPut: this.sealed(id, 'record', state?.rev ?? 0, lm.manifest), chunkPuts });
     }
     if (work.length === 0) return;
 
     // Chunks first, all of them; a manifest goes only when all its chunks are in.
     const chunkResults = await this.putAll(work.flatMap((w) => w.chunkPuts));
+    // A chunk deleted on the server earlier (after a delete or a split) answers
+    // `conflict` with its current rev to a base_rev 0 upload (§9.3): send it
+    // again on that rev, so the conversation is not stuck behind it.
+    const again: { at: number; put: PutItem }[] = [];
+    for (const w of work)
+      w.chunkPuts.forEach((c, i) => {
+        const r = chunkResults.get(c.id);
+        if (r?.status === 'conflict') {
+          const plain = this.chunkPlains.get(c.id)!;
+          const redo = this.sealed(c.id, 'chunk', r.rev, plain);
+          w.chunkPuts[i] = redo;
+          again.push({ at: i, put: redo });
+        }
+      });
+    if (again.length > 0) for (const [id, r] of await this.putAll(again.map((x) => x.put))) chunkResults.set(id, r);
     const ready = work.filter((w) => w.chunkPuts.every((c) => chunkResults.get(c.id)?.status === 'ok'));
     for (const w of work) for (const c of w.chunkPuts) {
       const r = chunkResults.get(c.id);

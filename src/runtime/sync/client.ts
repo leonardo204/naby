@@ -42,6 +42,8 @@ export class SyncApiError extends Error {
 function classify(status: number, code: string): SyncErrorAction {
   if (status === 401) return 'auth';
   if (status === 403 && (code === 'device_unregistered' || code === 'device_pending')) return 'register';
+  // A wrong recovery code is the user's typo, not a reason to stop sync (§9.1).
+  if (status === 403 && code === 'recovery_denied') return 'fail';
   if (status === 403 || status === 410) return 'stop';
   if (status === 404 || status === 409) return 'reload';
   if (status === 413) return 'split';
