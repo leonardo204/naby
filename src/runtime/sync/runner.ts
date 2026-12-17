@@ -859,8 +859,17 @@ export class SyncRunner {
     const theirs = await this.fetchObjects(conflicts.map((w) => w.manifestPut.id));
     for (const w of conflicts) {
       const t = theirs.get(w.manifestPut.id);
+      const r = results.get(w.manifestPut.id);
       if (t && t.plain.type === 'session' && manifestHash(t.plain) === w.hash) this.agreeSent(w.manifestPut.id, w.manifest, t.rev, w.hash);
-      else this.needsAnotherPass = true; // someone else's: merge on the next receive
+      else if (!t && r?.rev === 0) {
+        // NOTHING THERE ANY MORE: deleted elsewhere and the deletion record
+        // already purged (the server keeps them 30 days). This device was away
+        // longer and changed the conversation since: the change wins (§5.4),
+        // so it goes up again whole, as new.
+        const st = this.s.syncGetState(w.manifestPut.id);
+        if (st) this.s.syncPutState({ itemId: st.itemId, kind: st.kind, localRef: st.localRef, rev: 0, hash: '' });
+        this.needsAnotherPass = true;
+      } else this.needsAnotherPass = true; // someone else's: merge on the next receive
     }
   }
 

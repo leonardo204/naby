@@ -50,6 +50,7 @@ class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    readonly retryAfter?: number,
   ) {
     super(code);
   }
@@ -73,6 +74,8 @@ export class FakeSyncServer {
   private refreshTokens = new Map<string, { userId: string; familyId: string; used: boolean }>();
   /** Simulate a temporarily unreachable token endpoint. */
   tokenEndpointDown = false;
+  /** Skill Hub's disk is full: data writes answer 503 disabled, Retry-After 300. */
+  serverFull = false;
   private users = new Map<string, User>();
   private tokens = new Map<string, { userId: string; familyId: string }>();
   private requests = 0;
@@ -178,6 +181,13 @@ export class FakeSyncServer {
     if (a) fn(a as never);
   }
 
+  /** Thirty days pass: deletion records are gone for good (contract §5.1). */
+  purgeDeleted(userId: string): void {
+    const a = this.users.get(userId)?.account;
+    if (!a) return;
+    for (const [id, o] of a.objects) if (o.data === null) a.objects.delete(id);
+  }
+
   /** Expire every access token, as time passing would. */
   expireAccessTokens(): void {
     this.tokens.clear();
@@ -216,17 +226,23 @@ export class FakeSyncServer {
     if (this.faults.failBefore?.(n, init.method, path)) throw new Error('fake network failure');
     let status = 200;
     let body: unknown;
+    let retryAfter: number | undefined;
     try {
       body = this.handle(init.method, path, u.searchParams, init.headers, init.body);
       if (body === undefined) status = 204;
     } catch (e) {
       if (!(e instanceof HttpError)) throw e;
       status = e.status;
+      retryAfter = e.retryAfter;
       body = { error: { code: e.code, message: e.code } };
     }
     if (this.faults.dropAfter?.(n, init.method, path)) throw new Error('fake response lost');
     const text = body === undefined ? '' : JSON.stringify(body);
-    const res: SyncFetchResponse = { status, headers: { get: () => null }, text: async () => text };
+    const res: SyncFetchResponse = {
+      status,
+      headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' && retryAfter !== undefined ? String(retryAfter) : null) },
+      text: async () => text,
+    };
     return res;
   };
 
@@ -457,6 +473,7 @@ export class FakeSyncServer {
       return { items, remaining, missing };
     }
     if (method === 'POST' && path === '/objects/put') {
+      if (this.serverFull) throw new HttpError(503, 'disabled', 300);
       const a = needAccount();
       const d = needDevice('active');
       const items = (b.items as Record<string, unknown>[]) ?? [];

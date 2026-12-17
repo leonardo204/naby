@@ -380,6 +380,54 @@ async function main() {
     );
   }
 
+  // (s12) Skill Hub full: 503 disabled with Retry-After 300 reaches the caller
+  {
+    const { A, server } = await world();
+    addProject(A);
+    newChat(A, 'Waits', [['x', 'y']]);
+    server.serverFull = true;
+    let err: unknown;
+    try {
+      await A.runner.runOnce();
+    } catch (e) {
+      err = e;
+    }
+    const e = err as { status?: number; code?: string; action?: string; retryAfterMs?: number };
+    server.serverFull = false;
+    const after = await A.runner.runOnce();
+    record(
+      '(s12) a full server answers 503 disabled with Retry-After 300; the pass stops with that delay for the scheduler, and a later pass sends',
+      e?.status === 503 && e.code === 'disabled' && e.action === 'retry' && e.retryAfterMs === 300_000 && after.sent >= 1,
+      `status=${e?.status} code=${e?.code} retryAfterMs=${e?.retryAfterMs} later sent=${after.sent}`,
+    );
+  }
+
+  // (s13) a device away longer than the 30 days the server keeps deletions
+  {
+    const { A, B, server } = await world();
+    addProject(A);
+    addProject(B);
+    A.store.syncSetMeta(SYNC_META.deletes, 'on');
+    const changed = newChat(A, 'Changed while away', [['a', 'b']]);
+    const untouched = newChat(A, 'Untouched while away', [['c', 'd']]);
+    await A.runner.runOnce();
+    await B.runner.runOnce();
+    // B is away. A deletes both; 30 days pass; the deletion records are purged.
+    A.store.deleteSessionByUser(changed);
+    A.store.deleteSessionByUser(untouched);
+    await A.runner.runOnce();
+    server.purgeDeleted('u1');
+    // B comes back having changed one of them.
+    say(B, changed, 'still working on it', 'ok');
+    const rB = await B.runner.runOnce();
+    await A.runner.runOnce();
+    record(
+      '(s13) away past the purge: B\'s changed copy goes up again whole and reaches A; the untouched one stays on B only; the pass ends',
+      A.store.syncReadMessages(changed).length === 4 && !A.store.syncReadSession(untouched) && !!B.store.syncReadSession(untouched) && rB.sent >= 1,
+      `A changed=${A.store.syncReadMessages(changed).length} A untouched=${!!A.store.syncReadSession(untouched)} B untouched=${!!B.store.syncReadSession(untouched)}`,
+    );
+  }
+
   console.log('\n=== SPIKE-SYNC-CORE — two devices through the fake Skill Hub ===\n');
   let allPass = true;
   for (const c of checks) {

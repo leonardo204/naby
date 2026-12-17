@@ -175,6 +175,25 @@ const throws = (fn: () => unknown) => {
   );
 }
 
+// (c10) wrapped_keys against Skill Hub's 64 KB limit: one data key per
+// device removal, all kept (old data stays readable).
+{
+  const dev = newDeviceKeyPair();
+  let k = newKeyBundle();
+  k.recoveryMacKey = recoveryMaterial(newRecoveryCode()).macKey;
+  const size = (b: typeof k) => wrapKeys(b, dev.publicKey).length;
+  const one = size(k);
+  for (let i = 0; i < 49; i++) k = rotateDataKey(k);
+  const fifty = size(k);
+  const perKey = (fifty - one) / 49;
+  const maxVersions = Math.floor((64 * 1024 - one) / perKey) + 1;
+  record(
+    '(c10) wrapped_keys stays far under 64 KB: about 70 bytes per data key version',
+    one < 400 && fifty < 8 * 1024 && maxVersions > 400,
+    `1 version=${one} B, 50 versions=${fifty} B, ~${perKey.toFixed(0)} B per version, 64 KB holds ~${maxVersions} versions`,
+  );
+}
+
 console.log('\n=== SPIKE-SYNC-CRYPTO — device sync crypto, ids and merge rules ===\n');
 let allPass = true;
 for (const c of checks) {
