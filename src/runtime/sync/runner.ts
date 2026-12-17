@@ -51,6 +51,7 @@ import {
   type SyncMessageRow,
   type SyncProjectRow,
   type SyncSessionRow,
+  type SyncStateRow,
   type SyncStore,
 } from './store.js';
 
@@ -99,9 +100,15 @@ export type SyncRunnerOptions = {
   userId: string;
   env: SyncEnv;
   now?: () => number;
+  /** Sending progress: conversations sent so far, of how many (for "12/40"). */
+  onProgress?: (done: number, total: number) => void;
 };
 
 const DEFERRED_META = 'deferred';
+/** Chunk ids no manifest names any more, to delete on the server (JSON array). */
+const GC_META = 'gc';
+/** Project common ids whose server data the user chose to delete (JSON array). */
+const PURGE_META = 'purge';
 /** Sessions read and sealed between two yields to the event loop. The server
  *  runs in the app's main process: a first sync of a large database must not
  *  hold it for seconds at a time (plan-naby 2.3). */
@@ -326,7 +333,7 @@ export class SyncRunner {
     const out = new Map<string, string>();
     for (const p of projects) {
       const known = this.projectRowById(p.commonId);
-      if (known?.localCwd) continue;
+      if (known?.localCwd || known?.dismissed) continue;
       let cwd: string | undefined;
       if (p.git) cwd = await this.o.env.findGitFolder?.(p.git.remote, p.git.relPath);
       else if (p.chatOnly) cwd = this.o.env.createChatFolder?.(p.title);
@@ -337,6 +344,12 @@ export class SyncRunner {
 
   private applyProject(item: Fetched, p: ProjectRecord, newCwd: string | undefined): void {
     const prev = this.projectRowById(p.commonId);
+    if (prev?.dismissed) {
+      // Removed from this device by the user: remember the server's state, show nothing.
+      this.s.syncPutProject({ ...prev, enabled: p.enabled });
+      this.s.syncPutState({ itemId: item.id, kind: 'project', localRef: p.commonId, rev: item.rev, hash: projectHash(p), base: JSON.stringify(p) });
+      return;
+    }
     const localCwd = prev?.localCwd ?? newCwd;
     this.s.syncPutProject({
       commonId: p.commonId,
@@ -379,7 +392,7 @@ export class SyncRunner {
 
   private applySession(item: Fetched, m: SessionManifest, remoteRows: SyncMessageRow[]): void {
     const project = m.projectId ? this.projectRowById(m.projectId) : undefined;
-    if (project && !project.enabled) return;
+    if (project && (!project.enabled || project.dismissed)) return;
     const state = this.s.syncGetState(item.id);
     const local = this.s.syncReadSession(m.sessionId);
     const agree = () =>
@@ -453,9 +466,18 @@ export class SyncRunner {
       this.s.syncDeleteState(id);
       return;
     }
+    // Its project was turned off and its server data cleared (§5.5): every
+    // device keeps its own copy.
+    const owner = local.cwd ? this.projectRowByCwd(local.cwd) : undefined;
+    if (owner && !owner.enabled) {
+      this.s.syncDeleteState(id);
+      return;
+    }
     // Deleted there, changed here: keep the change (§5.4). Agreeing on the
     // delete's rev lets the next send put the conversation back.
-    const changed = this.localManifest(local)?.hash !== state.hash;
+    // A read-only copy (a project with no folder here) cannot have changed here.
+    const lm = this.localManifest(local);
+    const changed = !!lm && lm.hash !== state.hash;
     if (changed) {
       // The server dropped this conversation's chunks with it: forget the
       // agreed chunk list so every chunk is sent again (a deleted chunk
@@ -476,8 +498,77 @@ export class SyncRunner {
   private async send(): Promise<void> {
     await this.sendTombstones();
     await this.sendProjects();
+    await this.sendPurges();
     await this.sendLayout();
     await this.sendSessions();
+    await this.sendGc();
+  }
+
+  // ---- server clean-up ---------------------------------------------------------
+
+  private queueGc(chunkIds: string[]): void {
+    if (chunkIds.length === 0) return;
+    const q = new Set<string>(JSON.parse(this.s.syncGetMeta(GC_META) ?? '[]') as string[]);
+    for (const id of chunkIds) q.add(id);
+    this.s.syncSetMeta(GC_META, JSON.stringify([...q]));
+  }
+
+  private chunkIdsOf(sessionId: string, base: string | undefined): string[] {
+    return (parseBase(base)?.chunks ?? []).map((c) => this.id('chunk', sessionId, c.hash));
+  }
+
+  /** Delete chunks nothing names any more, so they stop counting against the quota. */
+  private async sendGc(): Promise<void> {
+    const q = JSON.parse(this.s.syncGetMeta(GC_META) ?? '[]') as string[];
+    if (q.length === 0) return;
+    let results = await this.putAll(q.map((id) => ({ id, kind: 'chunk' as const, base_rev: 1, deleted: true as const })));
+    // A chunk sent again later has a higher rev: delete it on that rev.
+    const again = q.filter((id) => results.get(id)?.status === 'conflict').map((id) => ({ id, kind: 'chunk' as const, base_rev: results.get(id)!.rev, deleted: true as const }));
+    if (again.length) for (const [id, r] of await this.putAll(again)) results.set(id, r);
+    const left = q.filter((id) => results.get(id)?.status !== 'ok');
+    this.s.syncSetMeta(GC_META, left.length ? JSON.stringify(left) : undefined);
+    results = new Map();
+  }
+
+  /** A project turned off with "delete its data on the server": its conversations go. */
+  private async sendPurges(): Promise<void> {
+    const ids = JSON.parse(this.s.syncGetMeta(PURGE_META) ?? '[]') as string[];
+    if (ids.length === 0) return;
+    const left: string[] = [];
+    for (const commonId of ids) {
+      const row = this.projectRowById(commonId);
+      const cwd = row?.localCwd ?? placeholderCwd(commonId);
+      const puts: { put: PutItem; state: SyncStateRow }[] = [];
+      for (const st of this.s.syncListState('session')) {
+        const sess = this.s.syncReadSession(st.localRef);
+        if (sess?.cwd !== cwd) continue;
+        puts.push({ put: { id: st.itemId, kind: 'record', base_rev: st.rev, deleted: true }, state: st });
+      }
+      const results = await this.putAll(puts.map((x) => x.put));
+      let done = true;
+      for (const x of puts) {
+        const r = results.get(x.put.id);
+        if (r?.status === 'ok') {
+          this.queueGc(this.chunkIdsOf(x.state.localRef, x.state.base));
+          this.s.syncDeleteState(x.put.id);
+        } else done = false;
+      }
+      if (!done) left.push(commonId);
+    }
+    this.s.syncSetMeta(PURGE_META, left.length ? JSON.stringify(left) : undefined);
+  }
+
+  /** Conversations changed here and not sent yet (the status line's "3 waiting"). */
+  pendingCount(): number {
+    let n = 0;
+    for (const row of this.s.syncListSessions()) {
+      const st = this.s.syncGetStateByRef('session', row.sessionId);
+      const fp = parseBase(st?.base)?.fp;
+      if (st?.hash && fp && fp === this.fingerprint(row.sessionId)) continue;
+      const lm = this.localManifest(row);
+      if (lm && lm.hash !== st?.hash) n++;
+    }
+    return n;
   }
 
   private async sendTombstones(): Promise<void> {
@@ -497,7 +588,9 @@ export class SyncRunner {
       const r = results.get(x.put.id);
       if (!r) continue;
       if (r.status === 'ok') {
+        const st = this.s.syncGetState(x.put.id);
         this.s.syncTransaction(() => {
+          this.queueGc(this.chunkIdsOf(x.ref, st?.base));
           this.s.syncClearTombstone('session', x.ref);
           this.s.syncDeleteState(x.put.id);
         });
@@ -508,6 +601,12 @@ export class SyncRunner {
         this.needsAnotherPass = true;
       }
     }
+  }
+
+  /** Give every local project its common id now — for the per-project switches
+   *  shown before the first upload (plan-naby 2.4). No network. */
+  prepareProjects(): Promise<void> {
+    return this.ensureProjectRows();
   }
 
   /** Give every local project a common id; returns nothing, rows go to sync_project_map. */
@@ -538,6 +637,7 @@ export class SyncRunner {
         this.s.syncPutProject({
           commonId,
           localCwd: p.cwd,
+          dismissed: false,
           enabled: prev?.enabled ?? true,
           ...((prev?.title ?? p.title) ? { title: prev?.title ?? p.title } : {}),
           idKind,
@@ -575,9 +675,18 @@ export class SyncRunner {
     await this.ensureProjectRows();
     const outgoing: { put: PutItem; rec: ProjectRecord; hash: string }[] = [];
     for (const row of this.s.syncListProjects()) {
-      if (!row.localCwd) continue; // received, not linked here: nothing of ours to say
-      if (this.o.env.projectInfo(row.localCwd).excluded) continue;
-      const rec = await this.projectRecord(row);
+      if (row.dismissed) continue;
+      let rec: ProjectRecord;
+      if (!row.localCwd) {
+        // Received, no folder here: only the on/off switch is ours to change.
+        const st = this.s.syncGetState(this.id('project', row.commonId));
+        const agreed = st?.base ? (JSON.parse(st.base) as ProjectRecord) : undefined;
+        if (!agreed || agreed.enabled === row.enabled) continue;
+        rec = { ...agreed, enabled: row.enabled };
+      } else {
+        if (this.o.env.projectInfo(row.localCwd).excluded) continue;
+        rec = await this.projectRecord(row);
+      }
       const hash = projectHash(rec);
       const id = this.id('project', row.commonId);
       const state = this.s.syncGetState(id);
@@ -732,7 +841,9 @@ export class SyncRunner {
       const r = chunkResults.get(c.id);
       if (r && r.status !== 'ok') this.noteRefusal(r);
     }
+    this.o.onProgress?.(0, work.length);
     const results = await this.putAll(ready.map((w) => w.manifestPut));
+    this.o.onProgress?.(ready.length, work.length);
     const conflicts: typeof ready = [];
     for (const w of ready) {
       const r = results.get(w.manifestPut.id);
@@ -754,6 +865,10 @@ export class SyncRunner {
   }
 
   private agreeSent(id: string, m: SessionManifest, rev: number, hash: string): void {
+    const before = this.s.syncGetState(id);
+    const kept = new Set(m.chunks.map((c) => c.hash));
+    const dropped = (parseBase(before?.base)?.chunks ?? []).filter((c) => !kept.has(c.hash)).map((c) => this.id('chunk', m.sessionId, c.hash));
+    this.queueGc(dropped);
     this.s.syncPutState({ itemId: id, kind: 'session', localRef: m.sessionId, rev, hash, base: JSON.stringify({ ...m, fp: this.fingerprint(m.sessionId) }) });
   }
 
@@ -827,5 +942,23 @@ export function linkProjectFolder(store: Store & SyncStore, commonId: string, fo
     else store.upsertProject(folder, { ...(row.title ? { title: row.title } : {}) });
     store.syncRelinkSessions(placeholder, folder);
     store.syncPutProject({ ...row, localCwd: folder });
+  });
+}
+
+/**
+ * TURN A PROJECT'S SYNC ON OR OFF, for the whole account (§5.5). Off stops
+ * every device sending it from the next pass; with `deleteServerData` its
+ * conversations are also removed from the server (each device keeps its own).
+ * The change is sent with the project record on the next pass.
+ */
+export function setProjectSync(store: Store & SyncStore, commonId: string, enabled: boolean, deleteServerData = false): void {
+  const row = store.syncListProjects().find((r) => r.commonId === commonId);
+  if (!row) throw new Error('no such synced project');
+  store.syncTransaction(() => {
+    store.syncPutProject({ ...row, enabled });
+    const purge = new Set<string>(JSON.parse(store.syncGetMeta(PURGE_META) ?? '[]') as string[]);
+    if (!enabled && deleteServerData) purge.add(commonId);
+    else purge.delete(commonId);
+    store.syncSetMeta(PURGE_META, purge.size ? JSON.stringify([...purge]) : undefined);
   });
 }

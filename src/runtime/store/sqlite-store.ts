@@ -941,7 +941,8 @@ CREATE TABLE IF NOT EXISTS sync_project_map (
   enabled   INTEGER NOT NULL DEFAULT 1,
   title     TEXT,
   id_kind   TEXT NOT NULL,      -- git | random
-  chat_only INTEGER NOT NULL DEFAULT 0
+  chat_only INTEGER NOT NULL DEFAULT 0,
+  dismissed INTEGER NOT NULL DEFAULT 0  -- removed from this device by the user
 );
 `;
 
@@ -5193,6 +5194,12 @@ export class SqliteStore implements Store, SyncStore {
         .run(cwd);
       this.db.prepare('DELETE FROM sessions WHERE cwd = ?').run(cwd);
       this.db.prepare('DELETE FROM projects WHERE cwd = ?').run(cwd);
+      // Device sync (plan-naby 2.1): removed from THIS device only — no
+      // deletion is sent, and the project is not received here again.
+      const ph = cwd.startsWith('naby-sync:') ? cwd.slice('naby-sync:'.length) : null;
+      this.db
+        .prepare('UPDATE sync_project_map SET local_cwd = NULL, dismissed = 1 WHERE local_cwd = ? OR common_id = ?')
+        .run(cwd, ph ?? '');
       this.db.exec('COMMIT');
     } catch (e) {
       this.db.exec('ROLLBACK');
@@ -5559,6 +5566,7 @@ export class SqliteStore implements Store, SyncStore {
       title: string | null;
       id_kind: string;
       chat_only: number;
+      dismissed?: number;
     }[]).map((r) => ({
       commonId: r.common_id,
       ...(r.local_cwd ? { localCwd: r.local_cwd } : {}),
@@ -5566,6 +5574,7 @@ export class SqliteStore implements Store, SyncStore {
       ...(r.title ? { title: r.title } : {}),
       idKind: r.id_kind === 'git' ? 'git' : 'random',
       chatOnly: Number(r.chat_only) !== 0,
+      ...(Number(r.dismissed ?? 0) !== 0 ? { dismissed: true } : {}),
     }));
   }
 
@@ -5573,11 +5582,11 @@ export class SqliteStore implements Store, SyncStore {
     this.assertOpen();
     this.db
       .prepare(
-        `INSERT INTO sync_project_map (common_id, local_cwd, enabled, title, id_kind, chat_only) VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO sync_project_map (common_id, local_cwd, enabled, title, id_kind, chat_only, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(common_id) DO UPDATE SET local_cwd = excluded.local_cwd, enabled = excluded.enabled,
-           title = excluded.title, id_kind = excluded.id_kind, chat_only = excluded.chat_only`,
+           title = excluded.title, id_kind = excluded.id_kind, chat_only = excluded.chat_only, dismissed = excluded.dismissed`,
       )
-      .run(row.commonId, row.localCwd ?? null, row.enabled ? 1 : 0, row.title ?? null, row.idKind, row.chatOnly ? 1 : 0);
+      .run(row.commonId, row.localCwd ?? null, row.enabled ? 1 : 0, row.title ?? null, row.idKind, row.chatOnly ? 1 : 0, row.dismissed ? 1 : 0);
   }
 
   private syncSessionFromRow(r: SessionRow & { rolling_summary?: string | null; rolling_summary_upto?: number | null }): SyncSessionRow {

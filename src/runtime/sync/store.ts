@@ -66,6 +66,8 @@ export type SyncProjectRow = {
   /** `git` ids are derived from the remote; `random` ids are minted once. */
   idKind: 'git' | 'random';
   chatOnly: boolean;
+  /** The user removed it from this device: not received again here (plan-naby 2.1). */
+  dismissed?: boolean;
 };
 
 export interface SyncStore {

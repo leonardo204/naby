@@ -432,6 +432,10 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
     powerMonitor.on('lock-screen', () => control()?.pause());
     powerMonitor.on('resume', () => control()?.resume());
     powerMonitor.on('unlock-screen', () => control()?.resume());
+    // Device sync (plan-naby 2.4): a resumed or unlocked computer syncs now.
+    const syncWake = () => (globalThis as { __nabySyncWake?: () => void }).__nabySyncWake?.();
+    powerMonitor.on('resume', syncWake);
+    powerMonitor.on('unlock-screen', syncWake);
   }
 
   // -- CO-05: inject the vault-backed ChatGPT token SOURCE (dev seal only) --

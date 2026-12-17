@@ -29,7 +29,9 @@ import { SqliteStore } from '../runtime/store/sqlite-store.js';
 import { SyncClient } from '../runtime/sync/client.js';
 import { newDeviceKeyPair, newKeyBundle, newRecoveryCode, recoveryMaterial, wrapKeys } from '../runtime/sync/crypto.js';
 import { FakeSyncServer } from '../runtime/sync/fake-server.js';
-import { linkProjectFolder, SyncRunner, type SidebarLayout, type SyncEnv } from '../runtime/sync/runner.js';
+import { linkProjectFolder, setProjectSync, SyncRunner, type SidebarLayout, type SyncEnv } from '../runtime/sync/runner.js';
+import { decodePlain } from '../runtime/sync/codec.js';
+import { openData, type SyncKeyBundle } from '../runtime/sync/crypto.js';
 import { placeholderCwd } from '../runtime/sync/store.js';
 
 type Check = { name: string; pass: boolean; evidence: string };
@@ -92,7 +94,7 @@ async function world() {
     dev.runner = new SyncRunner({ store, client: cl(tok), keys, userId: 'u1', env });
     return dev;
   };
-  return { server, A: make('/a', tokA), B: make('/b', tokB) };
+  return { server, keys, A: make('/a', tokA), B: make('/b', tokB) };
 }
 
 function chat(d: Dev, cwd: string, title: string, turns: [string, string][]): string {
@@ -244,6 +246,112 @@ async function main() {
       ['What ships Friday?', 'The export screen.', 'And Monday?', 'The importer.'].every((t) => history.includes(t)) &&
         texts(A, sid).includes('Then Tuesday is docs.'),
       `engine saw ${history.length} texts; A has ${texts(A, sid).length} rows`,
+    );
+  }
+
+  // (p7) a project turned off on one device; then with its server data deleted
+  {
+    const { A, B, server } = await world();
+    for (const [d, h] of [[A, '/a'], [B, '/b']] as const) {
+      d.store.upsertProject(`${h}/app`, {});
+      d.git.set(`${h}/app`, 'git@example.com:team/app.git');
+    }
+    const sid = chat(A, '/a/app', 'Off later', [['1', '1']]);
+    await pass(A, B);
+    const id = A.store.syncListProjects().find((r) => r.localCwd === '/a/app')!.commonId;
+    setProjectSync(A.store, id, false);
+    await pass(A, B);
+    B.store.appendMessage(sid, { role: 'user', content: 'after off' } as never);
+    B.store.appendMessage(sid, { role: 'assistant', content: 'ok' } as never);
+    await pass(B, A);
+    const stopped = texts(A, sid).length === 2 && B.store.syncListProjects().find((r) => r.commonId === id)?.enabled === false;
+    setProjectSync(A.store, id, false, true);
+    await pass(A, B);
+    const live = (JSON.parse(server.dump('u1')).objects as { kind: string; data: unknown }[]).filter((o) => o.data !== null);
+    record(
+      '(p7) off on A stops B sending it; "delete server data" clears it from the server while both devices keep their copies',
+      stopped && live.filter((o) => o.kind === 'chunk').length === 0 && texts(A, sid).length === 2 && texts(B, sid).length === 4,
+      `stopped=${stopped} live chunks=${live.filter((o) => o.kind === 'chunk').length} A=${texts(A, sid).length} B=${texts(B, sid).length}`,
+    );
+  }
+
+  // (p8) a deleted conversation's chunks leave the server too
+  {
+    const { A, B, server } = await world();
+    A.store.syncSetMeta('deletes', 'on');
+    A.store.upsertProject('/a/x', {});
+    const gone = chat(A, '/a/x', 'Scratch', [['a', 'b'], ['c', 'd']]);
+    await pass(A, B);
+    const chunksBefore = (JSON.parse(server.dump('u1')).objects as { kind: string; data: unknown }[]).filter((o) => o.kind === 'chunk' && o.data !== null).length;
+    A.store.deleteSessionByUser(gone);
+    await pass(A, B);
+    const chunksAfter = (JSON.parse(server.dump('u1')).objects as { kind: string; data: unknown }[]).filter((o) => o.kind === 'chunk' && o.data !== null).length;
+    record(
+      '(p8) deleting a conversation also deletes its chunks on the server; B drops it',
+      chunksBefore > 0 && chunksAfter === 0 && !B.store.syncReadSession(gone),
+      `chunks ${chunksBefore}→${chunksAfter}`,
+    );
+  }
+
+  // (p9) a project removed from one device is not received there again
+  {
+    const { A, B } = await world();
+    A.store.upsertProject('/a/notes', { title: 'Notes' });
+    const sid = chat(A, '/a/notes', 'N', [['n', 'n']]);
+    await pass(A, B);
+    const ph = B.store.listProjects().find((p) => p.title === 'Notes')!.cwd;
+    B.store.removeProject(ph);
+    A.store.appendMessage(sid, { role: 'user', content: 'more' } as never);
+    A.store.appendMessage(sid, { role: 'assistant', content: 'yes' } as never);
+    A.store.upsertProject('/a/notes', { title: 'Notes renamed' });
+    await pass(A, B, A);
+    record(
+      '(p9) removed on B: neither the project nor its conversations come back to B; A keeps everything',
+      !B.store.listProjects().some((p) => p.title?.startsWith('Notes')) && !B.store.syncReadSession(sid) && texts(A, sid).length === 4,
+      `B projects=${B.store.listProjects().map((p) => p.title).join(',') || 'none'} A=${texts(A, sid).length}`,
+    );
+  }
+
+  // (p10) a device whose clock is an hour ahead loses nothing
+  {
+    const { A, B } = await world();
+    (B.runner as unknown as { o: { now: () => number } }).o.now = () => Date.now() + 3600_000;
+    for (const [d, h] of [[A, '/a'], [B, '/b']] as const) {
+      d.store.upsertProject(`${h}/c`, {});
+      d.git.set(`${h}/c`, 'git@example.com:team/c.git');
+    }
+    const sid = chat(A, '/a/c', 'Clock', [['q', 'a']]);
+    await pass(A, B);
+    A.store.appendMessage(sid, { role: 'user', content: 'from A' } as never);
+    A.store.appendMessage(sid, { role: 'assistant', content: 'A ok' } as never);
+    B.store.appendMessage(sid, { role: 'user', content: 'from B' } as never);
+    B.store.appendMessage(sid, { role: 'assistant', content: 'B ok' } as never);
+    await pass(B, A, B);
+    const all = (d: Dev) => d.store.syncListSessions().flatMap((x) => texts(d, x.sessionId)).join(' ');
+    record(
+      '(p10) with one clock an hour ahead, both continuations survive on both devices',
+      all(A).includes('A ok') && all(A).includes('B ok') && all(B).includes('A ok') && all(B).includes('B ok') &&
+        A.store.syncListSessions().length === 2 && B.store.syncListSessions().length === 2,
+      `A sessions=${A.store.syncListSessions().length} B sessions=${B.store.syncListSessions().length}`,
+    );
+  }
+
+  // (p11) no secret setting is in anything uploaded (decrypted and searched)
+  {
+    const { A, B, server, keys } = await world();
+    A.store.setSetting('mcp.oauth.atlassian', JSON.stringify({ tokens: { access_token: 'SECRET-OAUTH-123' } }));
+    A.store.setSetting('telegram.botToken', 'SECRET-TELEGRAM-456');
+    A.store.upsertProject('/a/p', {});
+    chat(A, '/a/p', 'Plain', [['hi', 'there']]);
+    await pass(A, B);
+    const plain = (JSON.parse(server.dump('u1')).objects as { id: string; rev: number; keyVersion: number; data: string | null }[])
+      .filter((o) => o.data)
+      .map((o) => openData(keys as SyncKeyBundle, { userId: 'u1', id: o.id, rev: o.rev, keyVersion: o.keyVersion }, o.data!).toString());
+    const leaked = plain.filter((x) => x.includes('SECRET-') || x.includes('mcp.oauth') || x.includes('telegram'));
+    record(
+      '(p11) decrypted, nothing uploaded holds an mcp.oauth or telegram setting',
+      plain.length >= 3 && leaked.length === 0 && plain.every((x) => !!decodePlain(Buffer.from(x))),
+      `items=${plain.length} leaked=${leaked.length}`,
     );
   }
 
