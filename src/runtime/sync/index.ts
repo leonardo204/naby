@@ -7,3 +7,5 @@ export * from './merge.js';
 export * from './project-map.js';
 export * from './runner.js';
 export * from './store.js';
+export * from './auth.js';
+export * from './device.js';

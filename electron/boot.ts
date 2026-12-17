@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CredentialVault, type SafeStorageLike } from './credentials.js';
+import { installSyncHost } from './sync-auth.js';
 import { asNotifyLocale, sanitizeLabel, showNotification } from './notifications.js';
 
 import { mintSessionToken, TOKEN_QUERY_PARAM } from './hardening.js';
@@ -405,6 +406,22 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
       showNotification({ kind: 'teams-message', locale: asNotifyLocale(locale), label: sanitizeLabel(label) });
     },
   };
+  // -- Device sync sign-in host (plan-naby 2.2) --------------------------------
+  // Its own vault file; the shell's sync service reads it from globalThis. A
+  // failure here only leaves sync unavailable — never the app.
+  try {
+    await installSyncHost({
+      userDataDir,
+      // NABY_SYNC_ISSUER points at a local Skill Hub during development
+      // (plan-naby 2.5 step 1); the shell's sync service reads the same variable.
+      issuer: process.env.NABY_SYNC_ISSUER || 'https://skills.altimedia.com',
+      openExternal: (url) => shell.openExternal(url),
+      ...(opts.safeStorage ? { safeStorage: opts.safeStorage } : {}),
+      log,
+    });
+  } catch (e) {
+    log(`[sync] sign-in host not installed: ${e instanceof Error ? e.message : String(e)}`);
+  }
   // Pause the missed-message checks while the machine sleeps or the screen is
   // locked, and look once right after (§6.4). The control object is installed
   // by the shell's watcher; looked up per event so load order does not matter.

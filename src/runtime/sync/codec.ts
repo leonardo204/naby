@@ -66,7 +66,20 @@ export type ProjectRecord = {
   git?: { remote: string; relPath: string };
 };
 
-export type SyncPlain = SessionManifest | ChunkBody | ProjectRecord;
+/**
+ * THE APPROVED DEVICES (skill-hub-sync §4.2): the public keys this account's
+ * devices agreed to share keys with, and the recovery public key. Encrypted like
+ * every item, so the server can neither read nor extend it. A device wraps keys
+ * only for keys on this list; a new device checks its approver is on it.
+ */
+export type TrustRecord = {
+  v: number;
+  type: 'trust';
+  devices: { id: string; publicKey: string }[];
+  recoveryPublicKey: string;
+};
+
+export type SyncPlain = SessionManifest | ChunkBody | ProjectRecord | TrustRecord;
 
 /** The hash of a run of rows: what makes a chunk's identity. */
 export function rowsHash(rows: readonly SyncMessageRow[]): string {
@@ -194,6 +207,6 @@ export function decodePlain(raw: Buffer): SyncPlain {
   const o = j as { v?: unknown; type?: unknown };
   if (typeof o.v !== 'number') throw new SyncFormatError('item has no format version');
   if (o.v > SYNC_FORMAT_VERSION) throw new SyncFormatError(`item format ${o.v} is newer than ${SYNC_FORMAT_VERSION}`, true);
-  if (o.type !== 'session' && o.type !== 'chunk' && o.type !== 'project') throw new SyncFormatError('unknown item type');
+  if (o.type !== 'session' && o.type !== 'chunk' && o.type !== 'project' && o.type !== 'trust') throw new SyncFormatError('unknown item type');
   return j as SyncPlain;
 }

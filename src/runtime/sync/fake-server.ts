@@ -60,7 +60,19 @@ export type FakeFaults = {
   dropAfter?: (n: number, method: string, path: string) => boolean;
 };
 
+/** What the fake authorization server pretends to be (overridable for the issuer tests). */
+export type FakeOAuthOptions = {
+  issuer: string;
+  /** Change the metadata, to test what a client must refuse. */
+  tamperMeta?: (m: Record<string, unknown>) => Record<string, unknown>;
+};
+
 export class FakeSyncServer {
+  oauth: FakeOAuthOptions = { issuer: 'https://skills.altimedia.com' };
+  private codes = new Map<string, { userId: string; challenge: string; redirectUri: string; resource: string; clientId: string }>();
+  private refreshTokens = new Map<string, { userId: string; familyId: string; used: boolean }>();
+  /** Simulate a temporarily unreachable token endpoint. */
+  tokenEndpointDown = false;
   private users = new Map<string, User>();
   private tokens = new Map<string, { userId: string; familyId: string }>();
   private requests = 0;
@@ -75,6 +87,92 @@ export class FakeSyncServer {
     const token = `shub_oat_${randomBytes(12).toString('hex')}`;
     this.tokens.set(token, { userId, familyId: randomUUID() });
     return token;
+  }
+
+  /**
+   * The user signing in at the authorize URL: checks what the client sent and
+   * returns the redirect the browser would follow (code, state, iss).
+   */
+  authorize(authorizeUrl: string, userId: string, email = `${userId}@example.com`): string {
+    const u = new URL(authorizeUrl);
+    const q = u.searchParams;
+    if (q.get('response_type') !== 'code' || q.get('code_challenge_method') !== 'S256') throw new Error('bad authorize request');
+    if (!q.get('code_challenge') || !q.get('state') || !q.get('redirect_uri')?.startsWith('http://127.0.0.1:')) throw new Error('bad authorize request');
+    if (!this.users.has(userId)) this.users.set(userId, { email, deletedFamilies: new Set() });
+    const code = randomBytes(16).toString('base64url');
+    this.codes.set(code, {
+      userId,
+      challenge: q.get('code_challenge')!,
+      redirectUri: q.get('redirect_uri')!,
+      resource: q.get('resource') ?? '',
+      clientId: q.get('client_id') ?? '',
+    });
+    const back = new URL(q.get('redirect_uri')!);
+    back.searchParams.set('code', code);
+    back.searchParams.set('state', q.get('state')!);
+    back.searchParams.set('iss', this.oauth.issuer);
+    return back.toString();
+  }
+
+  private issueFor(userId: string, familyId: string) {
+    const access = `shub_oat_${randomBytes(12).toString('hex')}`;
+    this.tokens.set(access, { userId, familyId });
+    const refresh = `shub_ort_${randomBytes(12).toString('hex')}`;
+    this.refreshTokens.set(refresh, { userId, familyId, used: false });
+    return { access_token: access, refresh_token: refresh, token_type: 'Bearer', expires_in: 3600, scope: 'naby_sync offline_access' };
+  }
+
+  private oauthHandle(method: string, path: string, raw?: string): { status: number; body: unknown } {
+    const origin = this.oauth.issuer;
+    if (method === 'GET' && path === '/.well-known/oauth-authorization-server') {
+      const m: Record<string, unknown> = {
+        issuer: origin,
+        authorization_endpoint: `${origin}/oauth/authorize`,
+        token_endpoint: `${origin}/oauth/token`,
+        authorization_response_iss_parameter_supported: true,
+      };
+      return { status: 200, body: this.oauth.tamperMeta ? this.oauth.tamperMeta(m) : m };
+    }
+    if (method === 'POST' && path === '/oauth/token') {
+      if (this.tokenEndpointDown) return { status: 503, body: { error: 'temporarily_unavailable' } };
+      const f = new URLSearchParams(raw ?? '');
+      if (f.get('client_id') !== 'shub_oc_naby_desktop' || f.get('resource') !== 'https://skills.altimedia.com/api/naby') {
+        return { status: 400, body: { error: 'invalid_target' } };
+      }
+      if (f.get('grant_type') === 'authorization_code') {
+        const c = this.codes.get(f.get('code') ?? '');
+        this.codes.delete(f.get('code') ?? '');
+        const challenge = createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url');
+        if (!c || c.challenge !== challenge || c.redirectUri !== f.get('redirect_uri') || c.resource !== f.get('resource')) {
+          return { status: 400, body: { error: 'invalid_grant' } };
+        }
+        return { status: 200, body: this.issueFor(c.userId, randomUUID()) };
+      }
+      if (f.get('grant_type') === 'refresh_token') {
+        const r = this.refreshTokens.get(f.get('refresh_token') ?? '');
+        if (!r) return { status: 400, body: { error: 'invalid_grant' } };
+        if (r.used) {
+          // Reuse of a rotated token: the whole family is revoked.
+          for (const [k, v] of this.refreshTokens) if (v.familyId === r.familyId) this.refreshTokens.delete(k);
+          return { status: 400, body: { error: 'invalid_grant' } };
+        }
+        r.used = true;
+        return { status: 200, body: this.issueFor(r.userId, r.familyId) };
+      }
+      return { status: 400, body: { error: 'unsupported_grant_type' } };
+    }
+    return { status: 404, body: { error: 'not_found' } };
+  }
+
+  /** Act as a dishonest server: change what it stores for a user. */
+  tamper(userId: string, fn: (a: { devices: Map<string, { publicKey: string; wrappedKeys: string | null; status: string }>; recovery: { wrappedKeys: string } }) => void): void {
+    const a = this.users.get(userId)?.account;
+    if (a) fn(a as never);
+  }
+
+  /** Expire every access token, as time passing would. */
+  expireAccessTokens(): void {
+    this.tokens.clear();
   }
 
   get requestCount(): number {
@@ -99,6 +197,12 @@ export class FakeSyncServer {
   readonly fetch: SyncFetch = async (url, init) => {
     const n = ++this.requests;
     const u = new URL(url);
+    if (u.pathname.startsWith('/.well-known/') || u.pathname.startsWith('/oauth/')) {
+      this.log.push({ method: init.method, path: u.pathname });
+      const r = this.oauthHandle(init.method, u.pathname, init.body);
+      const text = JSON.stringify(r.body);
+      return { status: r.status, headers: { get: () => null }, text: async () => text };
+    }
     const path = u.pathname.replace(/^.*\/api\/naby\/v1/, '');
     this.log.push({ method: init.method, path, ...(init.body ? { body: init.body } : {}) });
     if (this.faults.failBefore?.(n, init.method, path)) throw new Error('fake network failure');
@@ -281,8 +385,9 @@ export class FakeSyncServer {
       const wrapped = (b.device_wrapped_keys ?? {}) as Record<string, string>;
       const others = [...a.devices.values()].filter((d) => d.status === 'active' && d.id !== t.id);
       if (others.some((d) => !wrapped[d.id])) throw new HttpError(409, 'key_version_conflict');
+      // The device's logins stay known so it is told `device_revoked` (410),
+      // not mistaken for an unregistered one.
       t.status = 'revoked';
-      t.families.clear();
       a.keyVersion += 1;
       for (const d of others) d.wrappedKeys = wrapped[d.id]!;
       a.recovery.wrappedKeys = String(b.recovery_wrapped_keys);

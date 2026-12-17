@@ -102,6 +102,11 @@ const PUT_BODY_BUDGET = SYNC_LIMITS.bodyBytes - 512 * 1024;
 
 type Fetched = { id: string; rev: number; plain: SyncPlain };
 
+/** An item sealed with a data key this device does not have yet (another
+ *  device revoked one and rotated the keys): the pass stops, nothing applied,
+ *  and the host refreshes the keys (device.ts `refreshKeys`). */
+class StaleKeyStop extends Error {}
+
 /** What sync_state.base holds for a session: the agreed manifest, plus the
  *  fingerprint of the local session at that moment. */
 type SessionBase = SessionManifest & { fp?: string };
@@ -137,6 +142,12 @@ export class SyncRunner {
         if (!this.needsAnotherPass) break;
       }
       return this.report;
+    } catch (e) {
+      if (e instanceof StaleKeyStop) {
+        this.report.staleKey = true;
+        return this.report;
+      }
+      throw e;
     } finally {
       this.busy = false;
     }
@@ -177,9 +188,11 @@ export class SyncRunner {
       const fetched = await this.fetchObjects([...wanted]);
       const sessions: { item: Fetched; m: SessionManifest }[] = [];
       const projects: { item: Fetched; p: ProjectRecord }[] = [];
+      const trusts: Fetched[] = [];
       for (const f of fetched.values()) {
         if (f.plain.type === 'session') sessions.push({ item: f, m: f.plain });
         else if (f.plain.type === 'project') projects.push({ item: f, p: f.plain });
+        else if (f.plain.type === 'trust') trusts.push(f);
       }
       // Folders for received projects are found or made before the transaction.
       const links = await this.resolveProjectLinks(projects.map((x) => x.p));
@@ -189,6 +202,8 @@ export class SyncRunner {
       const nextDeferred = new Set<string>();
       this.s.syncTransaction(() => {
         for (const { item, p } of projects) this.applyProject(item, p, links.get(p.commonId));
+        // The trust list is the device module's; noted so it is not fetched again.
+        for (const t of trusts) this.s.syncPutState({ itemId: t.id, kind: 'project', localRef: 'trust', rev: t.rev, hash: '' });
         for (const { item, m } of sessions) {
           if (this.o.env.isRunning(m.sessionId)) {
             nextDeferred.add(item.id);
@@ -221,6 +236,7 @@ export class SyncRunner {
       const res = await this.o.client.getObjects(batch);
       queue.unshift(...res.remaining);
       for (const it of res.items) {
+        if (!this.o.keys.dataKeys.has(it.key_version)) throw new StaleKeyStop();
         try {
           const plain = decodePlain(openData(this.o.keys, { userId: this.o.userId, id: it.id, rev: it.rev, keyVersion: it.key_version }, it.data));
           out.set(it.id, { id: it.id, rev: it.rev, plain });

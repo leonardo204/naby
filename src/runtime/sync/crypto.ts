@@ -47,6 +47,14 @@ export type SyncKeyBundle = {
   idKey: Buffer;
   /** Data keys by version; the highest is used to write. */
   dataKeys: Map<number, Buffer>;
+  /**
+   * The MAC key that authenticates the recovery-wrapped keys (derived from the
+   * recovery code on the first device, carried in the bundle so any device can
+   * re-wrap on revoke). Without it a server could seal ITS OWN keys to the
+   * recovery public key — which it knows — and a recovering device would
+   * accept them and upload everything readable by the server.
+   */
+  recoveryMacKey?: Buffer;
 };
 
 export function newKeyBundle(): SyncKeyBundle {
@@ -60,22 +68,29 @@ export function currentKeyVersion(k: SyncKeyBundle): number {
 /** A new data key after a device is revoked (§4.3). Old keys stay to read old data. */
 export function rotateDataKey(k: SyncKeyBundle): SyncKeyBundle {
   const next = currentKeyVersion(k) + 1;
-  return { idKey: k.idKey, dataKeys: new Map([...k.dataKeys, [next, randomBytes(32)]]) };
+  return { ...k, dataKeys: new Map([...k.dataKeys, [next, randomBytes(32)]]) };
 }
 
-function serializeBundle(k: SyncKeyBundle): Buffer {
-  return Buffer.from(
-    JSON.stringify({
-      id: b64u.enc(k.idKey),
-      data: [...k.dataKeys].map(([v, key]) => [v, b64u.enc(key)]),
-    }),
-  );
+/** The bundle as a string, for the safeStorage vault (never app.db). */
+export function serializeKeyBundle(k: SyncKeyBundle): string {
+  return JSON.stringify({
+    id: b64u.enc(k.idKey),
+    data: [...k.dataKeys].map(([v, key]) => [v, b64u.enc(key)]),
+    ...(k.recoveryMacKey ? { rmac: b64u.enc(k.recoveryMacKey) } : {}),
+  });
 }
 
-function parseBundle(raw: Buffer): SyncKeyBundle {
-  const j = JSON.parse(raw.toString('utf8')) as { id: string; data: [number, string][] };
-  return { idKey: b64u.dec(j.id), dataKeys: new Map(j.data.map(([v, s]) => [v, b64u.dec(s)])) };
+export function parseKeyBundle(s: string): SyncKeyBundle {
+  const j = JSON.parse(s) as { id: string; data: [number, string][]; rmac?: string };
+  return {
+    idKey: b64u.dec(j.id),
+    dataKeys: new Map(j.data.map(([v, x]) => [v, b64u.dec(x)])),
+    ...(j.rmac ? { recoveryMacKey: b64u.dec(j.rmac) } : {}),
+  };
 }
+
+const serializeBundle = (k: SyncKeyBundle): Buffer => Buffer.from(serializeKeyBundle(k), 'utf8');
+const parseBundle = (raw: Buffer): SyncKeyBundle => parseKeyBundle(raw.toString('utf8'));
 
 // ---------------------------------------------------------------------------
 // Length-prefixed concatenation: each field preceded by its 4-byte length.
@@ -337,6 +352,8 @@ export function newRecoveryCode(): string {
 
 export type RecoveryMaterial = {
   keyPair: DeviceKeyPair;
+  /** Authenticates the recovery-wrapped keys (see SyncKeyBundle.recoveryMacKey). */
+  macKey: Buffer;
   /** Sent to the server to open the recovery-wrapped keys. */
   auth: string;
   /** What the server stores: SHA-256 hex of `auth`. */
@@ -349,7 +366,27 @@ export function recoveryMaterial(code: string): RecoveryMaterial {
   if (secret.length !== 20) throw new SyncCryptoError('a recovery code has 32 characters');
   const seed = Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), 'naby-recovery-key-v1', 32));
   const auth = b64u.enc(Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), 'naby-recovery-auth-v1', 32)));
-  return { keyPair: keyPairFromSeed(seed), auth, authHash: sha256Hex(auth) };
+  const macKey = Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), 'naby-recovery-mac-v1', 32));
+  return { keyPair: keyPairFromSeed(seed), macKey, auth, authHash: sha256Hex(auth) };
+}
+
+/**
+ * The keys sealed to the recovery public key, AND a MAC under the recovery MAC
+ * key: `<wrap>.<mac>`. Opaque to the server (the contract's
+ * `recovery_wrapped_keys`); only a holder of the code, or of the bundle, can
+ * produce a value a recovering device accepts.
+ */
+export function wrapForRecovery(bundle: SyncKeyBundle, recoveryPublicKey: string, macKey: Buffer): string {
+  const w = wrapKeys(bundle, recoveryPublicKey);
+  return `${w}.${b64u.enc(createHmac('sha256', macKey).update(lp('naby-recovery-wrap', recoveryPublicKey, w)).digest())}`;
+}
+
+export function unwrapRecovery(value: string, rec: RecoveryMaterial): SyncKeyBundle {
+  const [w, mac] = value.split('.');
+  if (!w || !mac) throw new SyncCryptoError('recovery keys are not authenticated');
+  const expect = b64u.enc(createHmac('sha256', rec.macKey).update(lp('naby-recovery-wrap', rec.keyPair.publicKey, w)).digest());
+  if (!macEquals(mac, expect)) throw new SyncCryptoError('recovery keys failed authentication');
+  return unwrapKeys(w, rec.keyPair);
 }
 
 /** 32 random bytes proving a re-login is the same device (`device_secret`). */
