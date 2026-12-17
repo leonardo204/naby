@@ -69,7 +69,7 @@ export type FakeOAuthOptions = {
 
 export class FakeSyncServer {
   oauth: FakeOAuthOptions = { issuer: 'https://skills.altimedia.com' };
-  private codes = new Map<string, { userId: string; challenge: string; redirectUri: string; resource: string; clientId: string }>();
+  private codes = new Map<string, { userId: string; challenge: string; redirectUri: string; resource: string; clientId: string; offline: boolean }>();
   private refreshTokens = new Map<string, { userId: string; familyId: string; used: boolean }>();
   /** Simulate a temporarily unreachable token endpoint. */
   tokenEndpointDown = false;
@@ -98,6 +98,15 @@ export class FakeSyncServer {
     const q = u.searchParams;
     if (q.get('response_type') !== 'code' || q.get('code_challenge_method') !== 'S256') throw new Error('bad authorize request');
     if (!q.get('code_challenge') || !q.get('state') || !q.get('redirect_uri')?.startsWith('http://127.0.0.1:')) throw new Error('bad authorize request');
+    const back = new URL(q.get('redirect_uri')!);
+    back.searchParams.set('state', q.get('state')!);
+    back.searchParams.set('iss', this.oauth.issuer);
+    // Skill Hub: no resource on the authorization request → invalid_target,
+    // answered on the redirect with iss like every response.
+    if (q.get('resource') !== `${this.oauth.issuer}/api/naby`) {
+      back.searchParams.set('error', 'invalid_target');
+      return back.toString();
+    }
     if (!this.users.has(userId)) this.users.set(userId, { email, deletedFamilies: new Set() });
     const code = randomBytes(16).toString('base64url');
     this.codes.set(code, {
@@ -106,17 +115,16 @@ export class FakeSyncServer {
       redirectUri: q.get('redirect_uri')!,
       resource: q.get('resource') ?? '',
       clientId: q.get('client_id') ?? '',
+      offline: (q.get('scope') ?? '').split(' ').includes('offline_access'),
     });
-    const back = new URL(q.get('redirect_uri')!);
     back.searchParams.set('code', code);
-    back.searchParams.set('state', q.get('state')!);
-    back.searchParams.set('iss', this.oauth.issuer);
     return back.toString();
   }
 
-  private issueFor(userId: string, familyId: string) {
+  private issueFor(userId: string, familyId: string, offline = true) {
     const access = `shub_oat_${randomBytes(12).toString('hex')}`;
     this.tokens.set(access, { userId, familyId });
+    if (!offline) return { access_token: access, token_type: 'Bearer', expires_in: 3600, scope: 'naby_sync' };
     const refresh = `shub_ort_${randomBytes(12).toString('hex')}`;
     this.refreshTokens.set(refresh, { userId, familyId, used: false });
     return { access_token: access, refresh_token: refresh, token_type: 'Bearer', expires_in: 3600, scope: 'naby_sync offline_access' };
@@ -136,7 +144,7 @@ export class FakeSyncServer {
     if (method === 'POST' && path === '/oauth/token') {
       if (this.tokenEndpointDown) return { status: 503, body: { error: 'temporarily_unavailable' } };
       const f = new URLSearchParams(raw ?? '');
-      if (f.get('client_id') !== 'shub_oc_naby_desktop' || f.get('resource') !== 'https://skills.altimedia.com/api/naby') {
+      if (f.get('client_id') !== 'shub_oc_naby_desktop' || f.get('resource') !== `${this.oauth.issuer}/api/naby`) {
         return { status: 400, body: { error: 'invalid_target' } };
       }
       if (f.get('grant_type') === 'authorization_code') {
@@ -146,7 +154,7 @@ export class FakeSyncServer {
         if (!c || c.challenge !== challenge || c.redirectUri !== f.get('redirect_uri') || c.resource !== f.get('resource')) {
           return { status: 400, body: { error: 'invalid_grant' } };
         }
-        return { status: 200, body: this.issueFor(c.userId, randomUUID()) };
+        return { status: 200, body: this.issueFor(c.userId, randomUUID(), c.offline) };
       }
       if (f.get('grant_type') === 'refresh_token') {
         const r = this.refreshTokens.get(f.get('refresh_token') ?? '');

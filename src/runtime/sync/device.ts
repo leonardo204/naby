@@ -61,6 +61,8 @@ export type SyncSecrets = {
    * account created with an unseen code can still be recovered.
    */
   setup?: { recoveryCode: string; keys: string; privateKey: string };
+  /** Another device removed this one (410 device_revoked); shown until it asks to join again. */
+  revokedAt?: number;
 };
 
 export class SyncDeviceError extends Error {

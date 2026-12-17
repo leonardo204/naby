@@ -98,6 +98,38 @@ async function main() {
     );
   }
 
+  // (a4) Skill Hub's rules (2026-12-17): resource required on the authorization
+  // request, offline_access required for a refresh token, iss on every answer;
+  // and a local Skill Hub at another issuer works.
+  {
+    const server = new FakeSyncServer();
+    const login = (cfg: typeof SKILL_HUB_SYNC, s = server) =>
+      loopbackLogin({ fetch: s.fetch, cfg, openBrowser: async (url) => void (await fetch(s.authorize(url, 'u1'))), timeoutMs: 10_000 });
+    const noResource = await kindOf(
+      loopbackLogin({
+        fetch: server.fetch,
+        cfg: SKILL_HUB_SYNC,
+        openBrowser: async (url) => {
+          const u = new URL(url);
+          u.searchParams.delete('resource');
+          await fetch(server.authorize(u.toString(), 'u1'));
+        },
+        timeoutMs: 10_000,
+      }),
+    );
+    const noOffline = await login({ ...SKILL_HUB_SYNC, scope: 'naby_sync' });
+    const local = new FakeSyncServer();
+    local.oauth.issuer = 'http://127.0.0.1:54390';
+    const localCfg = { ...SKILL_HUB_SYNC, issuer: 'http://127.0.0.1:54390', resource: 'http://127.0.0.1:54390/api/naby', apiBase: 'http://127.0.0.1:54390/api/naby/v1' };
+    const localTokens = await login(localCfg, local);
+    const localAcct = await new SyncClient({ baseUrl: localCfg.apiBase, fetch: local.fetch, getToken: async () => localTokens.accessToken }).account();
+    record(
+      '(a4) no resource is refused (invalid_target, with iss); no offline_access means no refresh token; a local Skill Hub at 127.0.0.1:54390 works',
+      noResource === 'denied' && !noOffline.refreshToken && !!localTokens.refreshToken && localAcct.user_id === 'u1',
+      `noResource=${noResource} refreshWithoutOffline=${!!noOffline.refreshToken} local=${localAcct.user_id}`,
+    );
+  }
+
   // (a2) issuer and callback checks
   {
     const wrongIssuer = new FakeSyncServer();
@@ -362,6 +394,35 @@ async function main() {
       '(d6) a wrong recovery code is 403 recovery_denied (not a reason to stop sync); open and activate count one each, 5 an hour; epoch is a string',
       codes.slice(0, 5).every((c) => c === '403:recovery_denied') && codes[5] === '429:rate_limited' && action === 'fail' && typeof acct.epoch === 'string',
       `codes=${codes.join(',')} action=${action} epoch=${typeof acct.epoch}`,
+    );
+  }
+
+  // (d7) a revoked device, over time: 410 while its token lives, then 401,
+  // then 410 again when it signs in and tries to resume.
+  {
+    const s3 = new FakeSyncServer();
+    const X = deviceOn(s3, s3.issueToken('u3'));
+    X.vault.setup = prepareFirstDevice();
+    const madeX = await createFirstDevice(X.client, X.vault.setup, { name: 'X', platform: 'darwin' });
+    Object.assign(X.vault, { userId: madeX.userId, device: madeX.device, keys: madeX.keys });
+    const Y = deviceOn(s3, s3.issueToken('u3'));
+    Y.vault.userId = 'u3';
+    Y.vault.device = await requestDevice(Y.client, { name: 'Y', platform: 'win32' });
+    const c3 = newRegistrationCode();
+    await submitPairingCode(Y.client, Y.vault, c3);
+    await approveDevice(X.client, X.vault, Y.vault.device.id, c3);
+    Y.vault.keys = await receiveApproval(Y.client, Y.vault, c3);
+    X.vault.keys = await revokeDevice(X.client, X.vault, Y.vault.device.id);
+    const whileValid = await kindOf(Y.client.changes(0));
+    s3.expireAccessTokens();
+    const afterExpiry = await kindOf(Y.client.changes(0));
+    const again = new SyncClient({ baseUrl: BASE, fetch: s3.fetch, getToken: async () => tok3 });
+    const tok3 = s3.issueToken('u3');
+    const resume = await kindOf(again.resumeDevice(Y.vault.device.id, Y.vault.device.secret));
+    record(
+      '(d7) a revoked device gets 410 device_revoked while its token lives, 401 after, and 410 again when it signs in and resumes',
+      whileValid === '410:device_revoked' && afterExpiry === '401:invalid_token' && resume === '410:device_revoked',
+      `whileValid=${whileValid} afterExpiry=${afterExpiry} resume=${resume}`,
     );
   }
 
