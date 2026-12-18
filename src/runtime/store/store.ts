@@ -161,7 +161,9 @@ export type Project = {
  * user explicitly approves it, mirroring the trust rule that external-origin
  * harness/memory lands disabled (trust.ts / harness-gate.ts).
  */
-export type McpStatus = 'enabled' | 'proposed';
+/** `disabled` (2026-12-18, specs/harness-map.md): the user turned the server
+ *  off in the harness map. Kept with its settings and sign-in; not loaded. */
+export type McpStatus = 'enabled' | 'proposed' | 'disabled';
 
 export type McpEntry =
   | {
@@ -187,9 +189,10 @@ export type McpEntry =
     };
 
 /** True when an MCP entry should be loaded into the live toolset — everything
- *  except an agent PROPOSAL awaiting user approval. */
+ *  except an agent PROPOSAL awaiting user approval and a server the user turned
+ *  off. */
 export function isMcpEntryActive(entry: McpEntry): boolean {
-  return entry.status !== 'proposed';
+  return entry.status !== 'proposed' && entry.status !== 'disabled';
 }
 
 // ---------------------------------------------------------------------------
@@ -2612,6 +2615,18 @@ export interface Store {
   /** A todo's history, oldest first. Survives the todo's deletion. */
   listTodoEvents(todoId: string): TodoEvent[];
 
+  // -- scheduled tasks (specs/scheduled-tasks.md §2.1) --------------------
+
+  /** Every scheduled task, oldest first. */
+  listScheduledTasks(): ScheduledTaskRow[];
+
+  getScheduledTask(id: string): ScheduledTaskRow | undefined;
+
+  /** Insert or replace one task. `createdAt` is kept on replace; `updatedAt` is now. */
+  putScheduledTask(row: ScheduledTaskInput): ScheduledTaskRow;
+
+  deleteScheduledTask(id: string): boolean;
+
   // -- lifecycle -----------------------------------------------------------
 
   /** Release the underlying handle. Safe to call twice. */
@@ -2710,6 +2725,31 @@ export function normalizeTodoDue(raw: unknown): string | undefined {
 export const TODO_TITLE_MAX = 200;
 /** Longest note kept. */
 export const TODO_NOTE_MAX = 4000;
+
+/**
+ * One scheduled task as the store keeps it (specs/scheduled-tasks.md §2.1).
+ *
+ * THE RUNTIME DOES NOT READ `data`. It is the shell's `ScheduledTask` as JSON:
+ * the shape belongs to the scheduler, and the store only keeps it — which is
+ * also what device sync uploads, encrypted, as one record per task. `runOn` is
+ * the local id of the one device that runs it; null = this device (a task made
+ * before devices were named).
+ */
+export type ScheduledTaskRow = {
+  id: string;
+  data: string;
+  runOn: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ScheduledTaskInput = {
+  id: string;
+  data: string;
+  runOn?: string | null;
+  /** Only for an import that knows when the task was made. */
+  createdAt?: number;
+};
 
 /** The order both drivers return todos in (see `Store.listTodos`). */
 export function compareTodos(a: Todo, b: Todo): number {

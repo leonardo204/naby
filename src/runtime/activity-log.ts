@@ -192,6 +192,10 @@ export type ActivityKind =
   // in its next decision, never a stop. Which rule, on which steps, and why.
   | 'round_loop_hint'
   | 'round_completed'
+  // The review gate (multi-agent-chat §8.17, 2026-12-18): the checklist a round
+  // checked a participant's answer against, and the verdict — pass, sent back
+  // (`revision`), or still missing after the last revision (`unresolved`).
+  | 'participant_review'
   // -- sessions asking each other (cross-session-messaging R9) ---------------
   //
   // One record per edge of a request's life, told apart by `phase`: `sent`,

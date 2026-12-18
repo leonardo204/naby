@@ -19,7 +19,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) and the search-fold rule
 // (P3-M10 §4) live with the type so both drivers answer them identically.
-import { compareTodos, isEmptyDraft, memoryMatchesSearch, normalizeTodoDue, todoChangeEvents, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
+import { compareTodos, isEmptyDraft, memoryMatchesSearch, normalizeTodoDue, todoChangeEvents, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput, type ScheduledTaskRow, type ScheduledTaskInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model, so
 // the two drivers cannot cap rehearsal at different numbers.
@@ -2322,6 +2322,37 @@ export class MemoryStore implements Store {
         if (bp !== undefined) return 1;
         return b.lastUsedAt - a.lastUsedAt;
       });
+  }
+
+  // -- scheduled tasks (specs/scheduled-tasks.md §2.1) --------------------
+
+  private readonly scheduledTasks = new Map<string, ScheduledTaskRow>();
+
+  listScheduledTasks(): ScheduledTaskRow[] {
+    return [...this.scheduledTasks.values()].map((r) => ({ ...r })).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  }
+
+  getScheduledTask(id: string): ScheduledTaskRow | undefined {
+    const r = this.scheduledTasks.get(id);
+    return r ? { ...r } : undefined;
+  }
+
+  putScheduledTask(input: ScheduledTaskInput): ScheduledTaskRow {
+    const now = Date.now();
+    const prev = this.scheduledTasks.get(input.id);
+    const row: ScheduledTaskRow = {
+      id: input.id,
+      data: input.data,
+      runOn: input.runOn ?? null,
+      createdAt: prev?.createdAt ?? input.createdAt ?? now,
+      updatedAt: now,
+    };
+    this.scheduledTasks.set(row.id, row);
+    return { ...row };
+  }
+
+  deleteScheduledTask(id: string): boolean {
+    return this.scheduledTasks.delete(id);
   }
 
   // -- todos (teams-graph §5.3) ------------------------------------------

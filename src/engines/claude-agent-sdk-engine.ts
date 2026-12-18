@@ -1453,7 +1453,32 @@ type SdkResumeState = {
   coveredLen: number;
   /** That row's identity (`userRowIdentity`). */
   lastUser: string;
+  /**
+   * The SDK's `total_cost_usd` at the end of that turn. A RESUMED session
+   * reports its cost cumulatively — the CLI restores the session's running total
+   * — so a turn's own cost is the difference from this (`turnCostFromTotal`).
+   * Absent in a state saved before 2026-12-18.
+   */
+  costTotalUsd?: number;
 };
+
+/**
+ * One turn's cost from the SDK's `total_cost_usd` (2026-12-18 fix).
+ *
+ * The figure is the SESSION's running total, not the turn's, whenever the turn
+ * resumed a saved session: naby stored it as the turn's cost and the usage page
+ * summed a running total once per turn — $33.8k for what the tokens price at
+ * $3.4k. `prior` is the total saved with the resumed session: 0 for a fresh
+ * session (the total is the turn's), `null` when the session was resumed but
+ * its total is unknown (a state saved before this fix) — then there is no
+ * honest per-turn figure and none is reported. A total below `prior` means the
+ * CLI started counting again; the total is then the turn's.
+ */
+export function turnCostFromTotal(total: number | undefined, prior: number | null): number | undefined {
+  if (total === undefined || !Number.isFinite(total)) return undefined;
+  if (prior === null) return undefined;
+  return total >= prior ? total - prior : total;
+}
 
 function textHash(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 24);
@@ -1485,6 +1510,7 @@ export function parseSdkResumeState(raw: string | undefined): SdkResumeState | u
       accountId: typeof o.accountId === 'string' ? o.accountId : null,
       coveredLen: o.coveredLen,
       lastUser: o.lastUser,
+      ...(typeof o.costTotalUsd === 'number' && Number.isFinite(o.costTotalUsd) ? { costTotalUsd: o.costTotalUsd } : {}),
     };
   } catch {
     return undefined;
@@ -1496,7 +1522,7 @@ const SAFE_SESSION_ID = /^[A-Za-z0-9-]{8,80}$/;
 /** The handle to save after a turn the SDK answered as `sdkSessionId`. */
 export function sdkResumeStateFor(
   messages: readonly RuntimeMessage[],
-  ctx: { sdkSessionId: string; cwd?: string; accountId?: string },
+  ctx: { sdkSessionId: string; cwd?: string; accountId?: string; costTotalUsd?: number },
 ): string | undefined {
   const i = lastUserIndexOf(messages);
   const row = messages[i];
@@ -1508,6 +1534,7 @@ export function sdkResumeStateFor(
     accountId: ctx.accountId ?? null,
     coveredLen: i + 1,
     lastUser: userRowIdentity(row),
+    ...(ctx.costTotalUsd !== undefined && Number.isFinite(ctx.costTotalUsd) ? { costTotalUsd: ctx.costTotalUsd } : {}),
   };
   return JSON.stringify(state);
 }
@@ -2142,6 +2169,8 @@ export class ClaudeAgentSdkEngine implements Engine {
     const accountId = this.opts.accountId;
     let resumeId: string | undefined;
     let resumeFrom = 0;
+    // The resumed session's running cost (turnCostFromTotal); null = unknown.
+    let priorCost: number | null = 0;
     if (input.resume && input.cwd) {
       let saved: string | undefined;
       try {
@@ -2159,6 +2188,7 @@ export class ClaudeAgentSdkEngine implements Engine {
         if (sdkSessionFileExists(planned, input.cwd, env)) {
           resumeId = planned;
           resumeFrom = state.coveredLen;
+          priorCost = state.costTotalUsd ?? null;
         }
       }
     }
@@ -2171,7 +2201,7 @@ export class ClaudeAgentSdkEngine implements Engine {
     // error before that is a rejected resume, not a turn the user should see.
     const held: EngineEvent[] = [];
     let started = false;
-    for await (const ev of this.runOnce(input, resumeId, resumeFrom)) {
+    for await (const ev of this.runOnce(input, resumeId, resumeFrom, priorCost)) {
       if (!started && ev.kind !== 'init') {
         held.push(ev);
         continue;
@@ -2202,6 +2232,7 @@ export class ClaudeAgentSdkEngine implements Engine {
     input: EngineRunInput,
     resumeId: string | undefined,
     resumeFrom = 0,
+    priorCost: number | null = 0,
   ): AsyncIterable<EngineEvent> {
     // The SDK is loaded HERE, inside run(), so that constructing the engine is
     // always safe. A packaged build can hold a reference to this class without
@@ -2278,6 +2309,8 @@ export class ClaudeAgentSdkEngine implements Engine {
     // ALL THREE ARE MAIN-THREAD ONLY, for the same reason the token reading is: a
     // subagent runs in its own window on possibly its own model.
     let lastStepModel: string | undefined;
+    // The SDK's running total at this turn's end, saved with the resume handle.
+    let costTotal: number | undefined;
     let initModel: string | undefined;
     let sdkSessionId: string | undefined;
     let initBetas: readonly string[] | undefined;
@@ -2757,7 +2790,12 @@ export class ClaudeAgentSdkEngine implements Engine {
               kind: 'result',
               ok: !msg.is_error,
               usage,
-              costUsd: msg.total_cost_usd,
+              // The TURN's cost, not the resumed session's running total.
+              ...(() => {
+                if (typeof msg.total_cost_usd === 'number') costTotal = msg.total_cost_usd;
+                const c = turnCostFromTotal(msg.total_cost_usd, priorCost);
+                return c !== undefined ? { costUsd: c } : {};
+              })(),
               // Absent when no assistant step reported usage (an aborted turn, a
               // pure error). The consumer hides the gauge rather than dividing the
               // summed figure above by a window — see the `contextTokens` contract.
@@ -2886,6 +2924,9 @@ export class ClaudeAgentSdkEngine implements Engine {
                 sdkSessionId,
                 ...(input.cwd ? { cwd: input.cwd } : {}),
                 ...(this.opts.accountId ? { accountId: this.opts.accountId } : {}),
+                // The running total is exact even when this turn's own share
+                // was not (an old handle): saving it gives the next turn a base.
+                ...(costTotal !== undefined ? { costTotalUsd: costTotal } : {}),
               })
             : undefined,
         );

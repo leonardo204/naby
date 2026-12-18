@@ -24,6 +24,10 @@ import { ADD_GUARD_TOOL_NAME, REMOVE_GUARD_TOOL_NAME, guardRefusal, type Guard }
  *  must ask for it whatever the rules say. */
 export const TEAMS_SEND_TOOL_NAME = 'naby_teams_send';
 
+/** The shell's scheduled-task tools that make or change a task
+ *  (specs/scheduled-tasks.md §2.6). Named here for the same reason. */
+export const SCHEDULE_ASK_TOOL_NAMES: readonly string[] = ['naby_schedule_create', 'naby_schedule_update'];
+
 /** The tool name a rule matches against. The gate sees bare names (engine.ts);
  *  kept as a seam so a future change to how MCP names are presented has ONE place
  *  to normalize. Identity today. */
@@ -374,6 +378,17 @@ export function realPolicy(deps: {
       return {
         behavior: 'deny',
         reason: 'Sending a Teams message needs the user\'s approval, and nobody can be asked in this turn. Show the draft to the user instead.',
+      };
+    }
+    // Making or changing a scheduled task ALWAYS asks (specs/scheduled-tasks.md
+    // §2.6): the task runs later, unwatched, with the user's authority. A turn
+    // nobody can be asked in — a scheduled one among them — is refused, so a
+    // task can never make another.
+    if (SCHEDULE_ASK_TOOL_NAMES.some((n) => bare === n || bare.endsWith(`__${n}`))) {
+      if (deps.requestApproval) return deps.requestApproval(call);
+      return {
+        behavior: 'deny',
+        reason: 'Making or changing a scheduled task needs the user\'s approval, and nobody can be asked in this turn. Tell the user what you would schedule instead.',
       };
     }
     // Above the rules for the same kind of reason — see `protectedWriteRefusal`.

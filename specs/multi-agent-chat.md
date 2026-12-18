@@ -2,11 +2,11 @@
 id: multi-agent-chat
 title: 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자 (요구사항 검토 리포트)
 type: design
-version: 0.11.3
+version: 0.12.1
 status: review
 scope: 한 대화 세션에 나비 외의 대화형 에이전트(참가자)를 여럿 두는 기능. 나비가 기본 참가자이자 관리자다. 사용자의 질의를 나비가 확인해 참가자에게 위임하고, 위임받은 참가자가 채팅에 직접 답한다. 에이전트 간 대화는 나비와 참가자 사이로 한정한다. 참가자 명세(지식·지시·가드레일·외부 자원·스킬), 사용자 추가와 외부 정의 가져오기·변환, 다중 참가자 대화의 UI/UX와 관리를 다룬다. §1~§6은 요구사항과 결정(2026-10-16 승인), §8은 설계다. 가져오기 어댑터는 agent-import-adapters, 룩앤필은 shell-look-and-feel이 맡는다. 나비의 학습·신뢰 지표는 persona-agent와 butterfly-trust-meter가, 단일 에이전트 내보내기·가져오기 형식은 agent-export가 그대로 맡는다.
-related: [agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments, agy-subagent, mobile-ui, naby-speed-and-delegation]
-updated: 2026-12-16
+related: [harness-map, agent-import-adapters, cross-session-messaging, shell-look-and-feel, phase-3-persona-agent, phase-3-persona-hardening, phase-3-agent-export, phase-3-butterfly-trust-meter, phase-1_5-memory-contracts, subagent-delegation, session-context-management, skill-hub-builtin, mcp-oauth-catalog, telegram-chat, settings-ia-reorg, naby-activity-log, model-auto-routing, chat-file-attachments, agy-subagent, mobile-ui, naby-speed-and-delegation]
+updated: 2026-12-18
 ---
 
 # 대화형 다중 에이전트 — 나비가 관리하는 대화 참가자
@@ -161,7 +161,7 @@ updated: 2026-12-16
 - **R3.8 [필수]** 나비의 기억 쓰기·학습·신뢰 지표는 **나비 자신의 발언과 확인 결정**에만 붙는다. 참가자의 발언은 원장에 들어가지 않는다.
 - **R3.9 [필수]** 나비는 확인 단계에서 **등록된 참가자 명단 전체**(세션에 있는 것과 없는 것)를 본다. 세션에 없는 참가자가 맞겠다고 판단하면 **먼저 사용자에게 승인을 묻는다.** "이 질문은 @번역가가 맞을 것 같아요. 참가자로 추가해서 맡길까요?" 승인하면 세션 참가자에 넣고 위임한다. 거절하면 나비가 직접 답하거나 기존 참가자에게 위임한다. 승인은 기존 승인 브리지(persona-agent P3-M2, `approvalRegistry`)를 재사용하므로 인라인 카드와 텔레그램 둘 다 가능하다. 제안 횟수는 사용자 메시지 하나당 1회로 상한을 둔다. 승인 전에는 그 참가자의 지시·도구가 어떤 턴에도 들어가지 않는다. 명단에서 **빼는 것**은 1차에서 사용자만 한다.
 - **R3.10 [필수]** 참가자는 대화에 들어온 사람처럼 대한다. **나비가 자기 발언에서 줄 맨 앞에 세션 참가자를 `@이름`으로 부르면 그 참가자에게 말을 건 것이다.** 나비의 발언이 끝나면 그 참가자의 차례를 연다. 참가자가 받는 요지는 그 `@이름`으로 시작하는 문단이다. 문장 중간의 언급("@aside가 확인한 결과…")은 부른 것이 아니다. 세션에 없는 이름, `@나비` 자신, 코드 블록 안의 `@`는 무시한다. 발언·왕복 상한(R3.5)은 그대로 적용되고, 상한에 걸리면 부르지 않고 끝낸다. 나비의 규칙 안내(`HUB_ROUND_RULES`)에 "참가자에게 넘기려면 줄 맨 앞에 @이름을 쓴다"를 넣는다. 배경: 나비가 답변 끝에 "@aside, … 해 주세요"라고 써도 아무도 받지 않아, 나비는 맡겼다고 믿고 참가자는 아무것도 모르는 일이 되풀이됐다(2026-10-28).
-- **R3.11 [필수]** **라운드의 마지막 발언은 항상 나비가 한다**(2026-10-29 사용자 결정). 참가자의 발언으로 라운드가 끝나려 할 때는 나비가 짧게 마무리한다. 끝나려 하는 경우는 네 가지다. 확인 단계가 "끝낸다"를 고른 경우, 반복 감지나 비상 한도로 멈춘 경우, 참가자 턴이 실패한 경우다. 마무리 발언은 지금 어디까지 왔는지, 무엇이 남았는지, 사용자가 다음에 할 일을 말한다. 앞 발언을 되풀이하지 않는다. 남은 일을 참가자가 해야 하면 줄 맨 앞 `@이름`(R3.10)으로 넘기고, 그러면 그 참가자 차례가 열려 라운드가 이어진다(2026-11-26 개정. 전에는 마무리 발언의 넘김을 조용히 버렸다). 나비가 이미 마지막으로 말했거나 사용자가 멈췄으면(abort) 마무리하지 않는다. 라운드가 끝난 이유(`endedBy`)는 마무리 전의 이유를 그대로 남긴다. **한 줄 마무리(2026-12-16):** 확인 단계가 "끝낸다"를 골랐고 참가자 발언이 정상으로 끝났으면, 설정 `participants.quickWrapup`(기본 켜짐)에 따라 모델을 부르지 않고 "위 {이름}의 답변을 확인해 주세요." 한 줄로 마무리한다. 자세한 조건은 [나비 속도와 작업 위임](naby-speed-and-delegation.md) §3에 있다.
+- **R3.11 [필수]** **라운드의 마지막 발언은 항상 나비가 한다**(2026-10-29 사용자 결정). 참가자의 발언으로 라운드가 끝나려 할 때는 나비가 짧게 마무리한다. 끝나려 하는 경우는 네 가지다. 확인 단계가 "끝낸다"를 고른 경우, 반복 감지나 비상 한도로 멈춘 경우, 참가자 턴이 실패한 경우다. 마무리 발언은 지금 어디까지 왔는지, 무엇이 남았는지, 사용자가 다음에 할 일을 말한다. 앞 발언을 되풀이하지 않는다. 남은 일을 참가자가 해야 하면 줄 맨 앞 `@이름`(R3.10)으로 넘기고, 그러면 그 참가자 차례가 열려 라운드가 이어진다(2026-11-26 개정. 전에는 마무리 발언의 넘김을 조용히 버렸다). 나비가 이미 마지막으로 말했거나 사용자가 멈췄으면(abort) 마무리하지 않는다. 라운드가 끝난 이유(`endedBy`)는 마무리 전의 이유를 그대로 남긴다. **한 줄 마무리(2026-12-16):** 확인 단계가 "끝낸다"를 골랐고 참가자 발언이 정상으로 끝났으면, 설정 `participants.quickWrapup`(기본 켜짐)에 따라 모델을 부르지 않고 "위 {이름}의 답변을 확인해 주세요." 한 줄로 마무리한다. 자세한 조건은 [나비 속도와 작업 위임](naby-speed-and-delegation.md) §3에 있다. **검수 게이트(2026-12-18):** 한 줄로 마무리하기 전에 참가자 답변을 사용자 요청에서 뽑은 확인 항목으로 검사하고, 빠진 것이 있으면 참가자에게 다시 맡긴다(§8.17).
 
 ### 4.4 가져오기와 변환 (R4)
 
@@ -755,6 +755,31 @@ CREATE TABLE participant_recommendation_cursor (
 
 **상한 대신 작업 기록과 반복 감지(MAC-M8, §8.15), v0.7.1(Opus).** (1) 런타임에 순수 모듈 `src/runtime/round-loop.ts`를 더했다. 정규화(`normalizeRoundText`: NFKC·소문자·문장 부호 제거), 단어 집합, 정규화 본문 해시(FNV-1a 두 번, 16자), Jaccard, 새 단어 비율, 끝부분 주기 탐지(`findTrailingCycle`, 길이 2~4)와 라운드 원장 `RoundLedger`가 들어 있다. 원장은 발언마다 `RoundStep`(순번, 말한 쪽, 받은 쪽, 받은 요지와 넘긴 요지의 해시, 본문 해시와 단어 집합, 새 단어 비율, 도구 호출 수와 이름, 성공 여부)을 쌓고, 넘기기마다 `RoundHandoff`를 쌓는다. 판정은 둘이다. `checkHandoff`는 넘기기 **전에** 같은 참가자에게 이미 보낸 요지와 비교하고(R11.3-2), `checkSpeech`는 발언 뒤에 같은 말 되풀이·진전 없는 주고받기·같은 순서의 반복을 본다(R11.3-1·3·4). 진행 요약은 `summaryLines`(최근 12단계, 한 줄 120자, 도구 표시)와 `roundProgressBlock`(신뢰하지 않는 데이터 울타리 포함)이 만든다. 모듈은 `runtime-entry.ts`로 내보내고 `spike:round-loop`(51건)가 고정한다. (2) 셸 라운드(`participantRound.ts`)에서 `capFor`와 발언·왕복 카운터를 지웠다. 넘기기마다 `checkHandoff` → `recordHandoff` → 발언 → `participant_round_step` 기록 → `checkSpeech` 순서로 돈다. 나비의 발언은 줄 맨 앞 `@`로 넘길 때만 판정한다. 넘기지 않는 발언은 라운드를 끝내는 발언이라 판정할 까닭이 없다. 반복이거나 발언이 60회(`ROUND_BACKSTOP_SPEECHES`)에 이르면 그 자리에서 끝내고 나비는 다시 말하지 않는다. 라우팅 이벤트는 `kind:'end'`, `decision:'loop'|'backstop'`에 `blocked {by:'loop', loop, agentId?, name?}` 또는 `{by:'backstop', limit}`를 싣는다. 새 의존성 `onRoundStopped`(0.6.2의 `onHandoffBlocked`를 대신한다)가 같은 `blocked`를 나비의 자기 메모 행으로 저장한다. 메모 내용은 "Round stopped automatically by loop detection: …"이고, 나비는 다음 차례에 기록에서 그대로 읽는다. `round_completed`에는 라운드 id, 발언 수, 넘긴 횟수, 도구 호출 합계, 끝난 이유와 반복 근거(`loop {kind, steps, detail, measure}`)를 남긴다. 제안 상한과 세션 참가자 수 상한은 그대로다(`capInstruction`에는 이 둘만 남았다). (3) 나비의 발언 시스템 프롬프트에는 `HUB_ROUND_RULES` 다음에 진행 요약 블록이 붙는다. `routePrompt`는 `caps` 입력 대신 `progress` 줄을 받아 "This round so far" 절로 보인다. 남은 발언·왕복 수 줄은 없앴다. (4) 도구 호출 수는 `naby.ts`가 `tool_request` 이벤트에서 `stepTools`로 모아 `RoundSpeech {toolCalls, tools}`로 넘긴다. 활동 로그 종류 `participant_round_step`을 `activity-log.ts`에 더했다. (5) 설정은 `participants.maxSpeechesPerRound`·`maxRoundTrips`를 읽지도 쓰지도 않는다. 예전 값은 지우지 않고, 옛 클라이언트가 보내면 오류 없이 무시한다. 설정 화면의 두 칩과 i18n 키(`limitSpeeches`·`limitRoundTrips`·`capSpeeches`·`capRoundTrips`)를 지웠다. 진행 줄은 "발언 n"만 보인다. (6) 칩은 `blocked.by`로 문구를 고른다. `loop`이면 "같은 대화가 반복돼 자동으로 멈췄습니다. (이유: …)"이고, 이유 문구는 넷이다: "@이름에게 같은 부탁을 다시 보내려 함", "@이름의 발언이 앞선 발언과 거의 같음", "새로운 작업이나 내용 없이 주고받기만 이어짐", "같은 순서의 주고받기가 두 번 되풀이됨". `backstop`이면 "발언이 60회에 이르러 멈췄습니다."다. 0.6.2에 저장된 `hub-mention` 행은 예전 문구 그대로 보인다. **스펙과 다르게 조정한 기준.** "판단이 애매하면 멈추지 않는다"(R11.3)에 맞춰 세 가지를 더했다. 첫째, 도구를 부른 발언은 "같은 말 되풀이"에서 뺀다. 정규화 본문이 완전히 같을 때만 반복으로 본다. 작업 보고는 틀이 같아서 Jaccard가 쉽게 0.85를 넘는다. 둘째, 같은 요지를 다시 보내더라도 그 참가자가 앞 요지에 도구를 부르고 새 내용(새 단어 30% 이상)으로 답했으면 반복이 아니다. 작업 중에 "다음 묶음 계속" 같은 지시가 되풀이되는 경우를 살린다. 셋째, 서로 다른 단어가 3개 이하인 발언은 새 단어 비율과 관계없이 "새 정보 없음"으로 센다. 라운드의 첫 "감사합니다"는 정의상 새 단어라서, 이 규칙이 없으면 인사만 오가는 6연속을 잡지 못한다. 비상 한도 60, Jaccard 0.85, 40자, 6연속, 30%, 주기 2~4는 스펙 값 그대로다. 검증: `spike:round-loop` 51/51, `spike:participants` 136/136(라우팅 프롬프트의 상한 줄 검사를 진행 요약 검사로 바꿈), `participantRound.test.ts` 61(상한 테스트를 원장·반복 감지 테스트로 교체: 도구를 쓰는 9번 위임은 멈추지 않음, 같은 부탁은 넘기기 전에 멈춤, 작업 뒤 "계속"은 통과, 감사 인사 6번, A→B→A→B, 같은 긴 발언, 비상 한도 60, 나비 발언 앞의 비상 한도, 진행 요약이 발언·라우팅 프롬프트에 들어감, 원장 행에 본문이 없음), `nabyParticipantRound.test.ts` 14(실제 엔진에서 반복 중지 → 메모 행 저장 → 다시 열어도 멈춘 줄 → 나비의 다음 턴이 메모를 읽음), 셸 257 파일 / 4846 통과, `spike:02` 5 · `autonomy` 34 · `participant-history` 48 · `participant-import` 64 · `participant-permission` 90 · `participant-recommend` 59, 타입체크 루트 29 유지. 남은 일: §8.2 상태기계 그림과 "상한(R3.5)" 문단은 아직 0.6 기준이다. 텔레그램 미러는 멈춘 줄을 보내지 않는다(0.6.2의 상한 줄도 보내지 않았다). 기준이 너무 느슨하거나 빡빡하지 않은지는 실제 모델로 긴 작업 라운드를 돌려 실기에서 확인한다.
 
+### 8.17 참가자 답변 검수 게이트 (2026-12-18 사용자 결정)
+
+**무엇이 문제였나.** 한 줄 마무리(R3.11)는 참가자가 답하면 나비가 "위 {이름}의 답변을 확인해 주세요."만 붙이고 끝냈다. 답변이 요청을 다 채웠는지는 아무도 보지 않았다. 사용자의 요구는 "요약은 필요 없지만 검수와 피드백은 해야 한다"였다.
+
+**언제 도는가.** 라운드가 참가자 답변으로 끝나려 할 때다. 확인 단계(ROUTE_FOLLOWUP)가 "끝낸다"를 골랐고, 마지막 발언이 참가자의 정상 발언일 때만 돈다. 나비가 이미 말했거나, 참가자 턴이 실패했거나, 사용자가 멈췄으면 돌지 않는다. 설정 `participants.reviewGate`(기본 켜짐, 설정 › 나비 › 참가자)로 끈다.
+
+**어떻게 검사하나.** 작은 모델(구독·auto에서는 haiku 등급, API 키 세션에서는 라우팅과 같은 세션 모델)로 두 번 부른다. 둘 다 도구 없는 호출이고, 사용량은 라우팅 호출과 같은 방식으로 기록한다.
+
+1. **확인 항목 만들기.** 사용자 메시지와 최근 대화로 항목 2~5개를 만든다. 사용자가 실제로 요청한 것, 밝힌 조건(범위·형식·언어·출처 등), 조사라면 근거 제시만 항목이 된다. "명확하게" 같은 일반 품질 항목은 넣지 않는다. 라운드마다 한 번 만들어 그 라운드의 모든 검사에 쓴다.
+2. **답변 검사.** 항목마다 충족 여부(true/false)와 이유를 받는다. 일부만 했거나 나중으로 미룬 것은 충족이 아니다. 하나라도 미충족이면 참가자에게 줄 지시(`feedback`)도 받는다.
+
+**결과에 따라 나비가 하는 일.** 문장은 모두 고정 틀에 검사 결과를 채운 것이라 나비 본 모델 턴을 쓰지 않는다.
+
+| 결과 | 나비의 발언 |
+|---|---|
+| 모두 충족 | "위 {이름}의 답변을 요청 기준 N개로 확인했어요. 모두 충족해요." 요약은 하지 않는다. 한 줄 마무리가 꺼져 있으면 예전처럼 모델 마무리를 한다 |
+| 미충족, 다시 맡긴 횟수 2번 미만 | 줄 맨 앞 `@참가자`로 시작해 부족한 항목과 지시를 적는다. 참가자의 다음 발언이 바로 이어진다(`decision: 'hub-mention'`, 로그 `from: 'review'`) |
+| 2번 다시 맡긴 뒤에도 미충족 | 아직 채워지지 않은 항목을 사용자에게 알리고 끝낸다. 아무에게도 넘기지 않는다 |
+
+**실패하면.** 호출이 실패하거나 응답을 읽을 수 없으면(항목 하나라도 판정이 빠진 경우 포함) 검수 없이 예전 한 줄 마무리로 끝낸다. 검수 게이트는 조언이지 답변을 막는 장치가 아니다.
+
+**기록.** 활동 로그 `participant_review`에 확인 항목, 항목별 판정, 결과(`pass`·`revision`·`unresolved`), 다시 맡긴 횟수를 남긴다. 호출 실패는 `step`과 `error`로 남긴다.
+
+**구현.** 프롬프트·해석·문구는 `participantReview.ts`(순수), 상태 전이는 `participantRound.ts`의 `reviewOrClose`와 `REVISE` 상태, 모델 호출은 `naby.ts`의 `reviewCall`이다.
+
 ## 출처
 
 조사에서 실제로 연 페이지만 적는다. 403·404로 본문을 못 연 것은 표시했다.
@@ -801,6 +826,8 @@ CREATE TABLE participant_recommendation_cursor (
 
 ## 변경 이력
 
+- 0.12.1 (2026-12-18) — 참가자의 MCP·스킬 연결을 하네스 지도에서도 넣고 뺀다([harness-map](harness-map.md) §2.3, 액션 `participant.connect`). 프로필의 해당 목록만 바꾸고 나머지는 그대로 둔다.
+- 0.12.0 (2026-12-18) — 사용자 결정: 참가자 답변 검수 게이트(§8.17, `participants.reviewGate`, 기본 켜짐). 라운드가 참가자 답변으로 끝나기 전에 작은 모델이 요청에서 확인 항목을 만들어 답변을 검사하고, 미충족이면 나비가 부족한 점을 적어 참가자에게 다시 맡긴다(최대 2번). 요약은 하지 않는다.
 - 0.11.3 (2026-12-16) — 라우팅에 나비 자신의 능력(`hostAbilities`)을 알리고, 나비의 일로 정해진 요청(`hostOwns`, 예: Teams 요청)은 라우팅 없이 나비가 답한다. 사용자 `@멘션`은 여전히 우선한다(teams-graph R-S14).
 - 0.11.2 (2026-12-16) — R3.11에 한 줄 마무리(`participants.quickWrapup`, 기본 켜짐)를 더했다. 근거는 naby-speed-and-delegation §1의 측정이다.
 - 0.11.0 (2026-12-09) — 사용자 결정: 참가자도 SDK 서브에이전트(`Agent`·`Task`)를 써서 일을 병렬로 나눌 수 있다(§8.9). 서브에이전트의 도구 호출은 참가자의 게이트를 거치고, 백그라운드 실행은 거부하며, 발언 하나에 6개까지다. `naby_delegate`는 계속 나비만 쓴다.

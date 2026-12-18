@@ -40,7 +40,7 @@ import { decideHarnessImport, provenanceForWrite } from '../harness-gate.js';
 import { buildHarnessSet, mergeHarnessSet } from './harness-set.js';
 // The "is this the same claim" rule (P3-M8b §5.3) lives with the type so both
 // drivers reset corroboration on exactly the same edits.
-import { compareTodos, isEmptyDraft, normalizeTodoDue, todoChangeEvents, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput } from './store.js';
+import { compareTodos, isEmptyDraft, normalizeTodoDue, todoChangeEvents, sameMemoryValue, stampMessageTime, TODO_NOTE_MAX, TODO_TITLE_MAX, validatePageInput, type ScheduledTaskRow, type ScheduledTaskInput } from './store.js';
 import { installMemoryRevisions } from '../memory-revisions.js';
 // The strength ceiling (P3-M13b §3.2) lives with the rest of the decay model in
 // memory-hygiene, so the SQL that raises strength and the predicate that reads it
@@ -437,7 +437,12 @@ function openSilently(path: string): DatabaseSyncType {
 // sync_tombstones (what the USER deleted, to send) and sync_project_map
 // (project common id ↔ this device's folder). IF NOT EXISTS, no backfill. No key
 // material: item ids are computed from local identifiers by the runner.
-export const SCHEMA_VERSION = 26;
+// v27 (specs/scheduled-tasks.md §2.1): scheduled_tasks — the scheduler's tasks,
+// moved out of ~/.cockpit/scheduled-tasks.json so device sync can carry them.
+// `data` is the shell's task as JSON (the runtime does not read it); `run_on`
+// names the one device that runs it. IF NOT EXISTS, no backfill here — the
+// shell imports the JSON file once on its first start.
+export const SCHEMA_VERSION = 27;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -944,11 +949,25 @@ CREATE TABLE IF NOT EXISTS sync_project_map (
   chat_only INTEGER NOT NULL DEFAULT 0,
   dismissed INTEGER NOT NULL DEFAULT 0  -- removed from this device by the user
 );
+-- v27: scheduled tasks (specs/scheduled-tasks.md §2.1).
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+  id         TEXT PRIMARY KEY,
+  data       TEXT NOT NULL,        -- the shell's ScheduledTask, JSON
+  run_on     TEXT,                 -- local device id; NULL = this device
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 // ---------------------------------------------------------------------------
 // Row shapes as they come back from node:sqlite (null-prototype objects).
 // ---------------------------------------------------------------------------
+
+type ScheduledTaskSqlRow = { id: string; data: string; run_on: string | null; created_at: number; updated_at: number };
+
+function scheduledTaskFromRow(r: ScheduledTaskSqlRow): ScheduledTaskRow {
+  return { id: r.id, data: r.data, runOn: r.run_on ?? null, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at) };
+}
 
 type SessionRow = {
   session_id: string;
@@ -5438,6 +5457,36 @@ export class SqliteStore implements Store, SyncStore {
     }));
   }
 
+  // -- scheduled tasks (specs/scheduled-tasks.md §2.1) --------------------
+
+  listScheduledTasks(): ScheduledTaskRow[] {
+    this.assertOpen();
+    return (this.db.prepare('SELECT * FROM scheduled_tasks ORDER BY created_at, id').all() as ScheduledTaskSqlRow[]).map(scheduledTaskFromRow);
+  }
+
+  getScheduledTask(id: string): ScheduledTaskRow | undefined {
+    this.assertOpen();
+    const row = this.db.prepare('SELECT * FROM scheduled_tasks WHERE id = ?').get(id) as ScheduledTaskSqlRow | undefined;
+    return row ? scheduledTaskFromRow(row) : undefined;
+  }
+
+  putScheduledTask(input: ScheduledTaskInput): ScheduledTaskRow {
+    this.assertOpen();
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO scheduled_tasks (id, data, run_on, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data, run_on = excluded.run_on, updated_at = excluded.updated_at`,
+      )
+      .run(input.id, input.data, input.runOn ?? null, input.createdAt ?? now, now);
+    return this.getScheduledTask(input.id)!;
+  }
+
+  deleteScheduledTask(id: string): boolean {
+    this.assertOpen();
+    return Number(this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id).changes) > 0;
+  }
+
   // -- device sync (SyncStore, schema v26) ---------------------------------
 
   private syncTxDepth = 0;
@@ -5779,6 +5828,9 @@ export class SqliteStore implements Store, SyncStore {
         this.db.prepare(`UPDATE ${t} SET scope_key = ? WHERE scope = 'project' AND scope_key = ?`).run(toCwd, fromCwd);
       }
       this.db.prepare('UPDATE todos SET project_cwd = ? WHERE project_cwd = ?').run(toCwd, fromCwd);
+      this.db
+        .prepare("UPDATE scheduled_tasks SET data = json_set(data, '$.cwd', ?) WHERE json_valid(data) AND json_extract(data, '$.cwd') = ?")
+        .run(toCwd, fromCwd);
       this.db.prepare('UPDATE sync_project_map SET local_cwd = ? WHERE local_cwd = ?').run(toCwd, fromCwd);
       for (const key of ['sidebar.projectOrder', 'sidebar.projectGroups']) {
         const raw = this.getSetting(key);

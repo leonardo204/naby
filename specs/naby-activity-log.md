@@ -1,7 +1,7 @@
 ---
 id: naby-activity-log
 type: design
-version: 0.1.3
+version: 0.1.4
 status: active
 scope: 활동 로그 — 요청·응답·판단·트랜잭션을 파일로 남기고 30일 뒤 스스로 지운다
 related:
@@ -9,10 +9,15 @@ related:
   - phase-3-persona-agent
   - telegram-chat
   - subagent-delegation
-updated: 2026-12-15
+  - scheduled-tasks
+updated: 2026-12-18
 ---
 
 # 활동 로그
+
+> **2026-12-18 확장([scheduled-tasks](scheduled-tasks.md) §2.3, §2.4)**: `scheduled_task_run`의 `phase`에 `missed`(놓친 회차를 건너뜀, `dueAt`·`reason`)와 `offline`(네트워크가 없어 실행을 미룸)이 더해진다.
+
+> **2026-12-18 확장([multi-agent-chat](multi-agent-chat.md) §8.17)**: `ActivityKind`에 `participant_review`(참가자 답변 검수의 확인 항목·항목별 판정·결과)가 더해진다.
 
 > **2026-12-15 확장([process-factory-principles](process-factory-principles.md))**: `ActivityKind`에 `guard_added` · `guard_removed` · `criteria_set` · `independent_check`가 더해진다. 같은 문서 §4의 공정 보고(`naby_process_report`, `npm run report:process`)가 이 로그를 읽어 지연·대기·재요청을 집계한다.
 

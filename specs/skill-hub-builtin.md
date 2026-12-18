@@ -2,11 +2,11 @@
 id: skill-hub-builtin
 title: System MCP — 내장 프리셋(skill-hub · Atlassian · cic · Aside)
 type: design
-version: 0.11.0
+version: 0.12.0
 status: active
-scope: 사내 표준 MCP(skill-hub, Atlassian 공식 원격 MCP, cic)를 naby 레이어의 내장 System MCP 프리셋으로 만든다. 프리셋은 내장 하네스 번들의 스위치도 겸한다 — cic는 confluence-context 스킬 + confluence-researcher 서브에이전트를 켠다. atlassian은 0.9.0부터 브라우저 OAuth 프리셋이고 번들을 켜지 않는다(confluence-upload 회수, org-harness-sync §3.8·§4.4). 프리셋 없이 항상 켜지는 번들(core)은 0.8.0에서 더해졌다. 0.10.0에서 로컬 CLI를 띄우는 무필드 stdio 프리셋 aside(Aside 브라우저)가 더해졌다. 기본은 연결 준비만 한다. 프리셋 레지스트리(선언적 필드 정의 + 서버 측 엔트리 조립), 첫 실행 온보딩 스텝, 설정의 System MCP 카드, 비밀값이 클라이언트로 왕복하지 않는 쓰기 경로를 다룬다. MCP 로더·게이트·스킬 주입은 기존 계약을 그대로 쓴다.
-related: [phase-3-persona-agent, phase-1_6-harness-ownership, harness-standalone, subagent-delegation, org-harness-sync, mcp-oauth-catalog]
-updated: 2026-11-27
+scope: 사내 표준 MCP(skill-hub, Atlassian 공식 원격 MCP, cic)를 naby 레이어의 내장 System MCP 프리셋으로 만든다. 프리셋은 내장 하네스 번들의 스위치도 겸한다 — cic는 confluence-context 스킬 + confluence-researcher 서브에이전트를 켠다. atlassian은 0.9.0부터 브라우저 OAuth 프리셋이고 번들을 켜지 않는다(confluence-upload 회수, org-harness-sync §3.8·§4.4). 프리셋 없이 항상 켜지는 번들(core)은 0.8.0에서 더해졌다. 0.10.0에서 로컬 CLI를 띄우는 무필드 stdio 프리셋 aside(Aside 브라우저)가 더해졌고, 0.12.0부터 aside는 MCP 서버가 아니라 CLI `exec`로만 쓴다(§2.10). 기본은 연결 준비만 한다. 프리셋 레지스트리(선언적 필드 정의 + 서버 측 엔트리 조립), 첫 실행 온보딩 스텝, 설정의 System MCP 카드, 비밀값이 클라이언트로 왕복하지 않는 쓰기 경로를 다룬다. MCP 로더·게이트·스킬 주입은 기존 계약을 그대로 쓴다.
+related: [phase-3-persona-agent, phase-1_6-harness-ownership, harness-standalone, subagent-delegation, org-harness-sync, mcp-oauth-catalog, harness-map]
+updated: 2026-12-18
 ---
 
 # System MCP — 내장 프리셋(skill-hub · Atlassian · cic · Aside)
@@ -182,6 +182,42 @@ skill-hub의 설치 안내는 Claude Code 관례(`~/.claude/skills`)를 따르�
 - 남은 확인(사용자 실기): CLI가 깔린 Mac에서 연결 → 채팅에서 Aside 도구 호출 한 번, Windows에서 `aside.exe` 경로 해석과 `.cmd` 심 감싸기(단위 테스트로만 확인했다).
 
 **사용 안내(0.11.0, 2026-11-27).** `aside mcp`는 일하는 방식이 둘이다. `exec`는 Aside 자체 에이전트에게 일을 넘기고(사이트별 스킬과 사용자 기억을 쓴다), `repl`은 호출한 모델이 Playwright 코드로 화면을 직접 조작한다. Aside 공식 안내(`aside guide`)는 exec를 기본으로, repl은 DOM이나 스크린샷을 직접 봐야 할 때만 쓰라고 한다. 그런데 서버가 instructions를 보내지 않고 naby에도 안내가 없어서, @aside 참가자는 repl 1,747번, exec 23번을 불렀다. 결과물이 Aside 브라우저에서 직접 시킨 것보다 못하다는 피드백이 나온 이유다. 그래서 툴셋에 Aside 도구가 있으면 `lib/asideUsage.ts`의 안내 블록을 붙인다. 붙는 곳은 naby의 시스템 프롬프트, 참가자 발언의 시스템 프롬프트, 중첩 실행(naby_delegate, 리뷰 루프), Aside 서버가 연결돼 있을 때의 네이티브 SDK 서브에이전트다. 안내 내용은 exec 기본, repl은 DOM과 스크린샷 전용, exec는 대화를 보지 못하므로 사용자의 원래 요청과 URL, 완료 기준을 프롬프트에 다 담을 것, 후속 요청은 같은 `session_id`로 이어 갈 것, 사용자 맥락은 `memory_search`로 먼저 찾을 것이다. 도구가 없으면 블록도 없다.
+
+### 2.10 Aside는 exec로만 쓴다 (0.12.0, 2026-12-18 사용자 결정)
+
+**결정.** Aside를 MCP 서버(`aside mcp`)로 붙이지 않는다. 나비 내장 도구 하나가 호출할 때마다 CLI를 실행한다(`lib/asideExec.ts`).
+
+| 경우 | 실행하는 명령 |
+|---|---|
+| 새 일 | `aside exec --json --agent other [--title …] --timeout <분>m -- <지시>` |
+| 이어서 하는 일 | `aside session resume --json --timeout <분>m <session id> <지시>` |
+
+- `exec`는 일을 사용자 브라우저 안의 Aside 에이전트에게 통째로 넘긴다. `repl`(모델이 화면을 직접 조작)과 `memory_search`는 더 없다. 0.11.0의 사용 기록(repl 1,747번, exec 23번)과 결과물 품질 피드백이 근거다.
+- 도구 이름은 그대로 `aside__exec`다. 참가자 프로필의 `aside`, 참가자 승인 목록, 권한 규칙, `hasAsideTools`의 `aside__` 접두사가 바뀌지 않고 그대로 이어진다. 이 도구는 MCP 도구 묶음에 합쳐서 넘기므로 나비와 참가자가 받는 경로도 같다.
+- 기다리는 시간은 기본 20분, 최대 60분이다. 시간이 다 되거나 실패하면(종료 코드 1) 오류로 돌려주되, 그때까지 받은 답과 세션 id를 함께 준다. 세션은 Aside 쪽에서 계속 돈다.
+- 실행은 셸 없이 인자 배열로 한다. Windows의 `.cmd` 심은 기존 `launchSpec`으로 `cmd.exe /d /c`에 싸서 실행한다. 지시가 `-`로 시작해도 옵션으로 읽히지 않게 `--` 뒤에 둔다.
+
+**상태.** `mcp_servers` 행이 아니라 설정 두 개다.
+
+| 설정 | 뜻 |
+|---|---|
+| `aside.enabled` | 켜짐 여부. 하네스 지도의 끄기·켜기가 바꾼다 |
+| `aside.command` | 연결할 때 찾은 CLI 절대경로. Finder로 띄운 앱의 PATH에는 사용자 bin이 없어서 미리 찾아 둔다 |
+
+- 설정 › MCP의 Aside 카드는 그대로다. "연결"은 CLI를 찾아 두 설정을 켜고, "연결 해제"는 둘 다 지운다. 프리셋 레지스트리에 `execOnly: true`를 두고 `systemMcp.set`·`remove`·`test`와 상태 판정이 이 표시로 분기한다.
+- 예전 `aside mcp` 행은 처음 읽을 때(`readAsideState`) 설정으로 옮기고 지운다. 꺼져 있던 행은 꺼진 채 옮긴다. Windows 심 행은 심 경로를 가져온다. CLI의 MCP 모드가 아닌 사용자 정의 `aside` 서버(다른 URL 등)는 건드리지 않는다.
+
+**검증.** 셸 vitest(`asideExec.test.ts`)로 다음을 확인한다. 실제 `aside`는 실행하지 않는다.
+- 인자 조립과 `--json` 출력 해석
+- 예전 행 옮기기(일반, Windows 심, 꺼진 행, 사용자 정의 행)
+- 끄기와 연결 해제의 차이
+- 도구가 켜짐·경로가 있을 때만 생기는지
+- 실패와 시간 초과 때 받은 답이 남는지
+- 빈 지시 거절
+
+설정 액션 테스트는 연결이 MCP 행 없이 설정만 바꾸는지 본다. 격리 앱에서는 예전 행이 옮겨지고 하네스 지도에 exec 도구로 보이는지 확인했다.
+
+**남은 확인(사용자 실기).** 실제 Aside에서 `exec` 한 번 실행해 `--json` 출력의 필드 이름이 해석과 맞는지 본다. 해석은 `answer`·`result`·`text`, `session`·`session_id` 등 여러 이름을 받아들이도록 넓게 잡았다.
 
 ## 3. 검증 계획
 

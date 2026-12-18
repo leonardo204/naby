@@ -1,7 +1,7 @@
 ---
 id: naby-speed-and-delegation
 type: design
-version: 0.3.0
+version: 0.3.1
 status: active
 scope: 메시지마다 붙던 고정 지연 줄이기(MCP 연결 유지·필요할 때 연결), 참가자 답변 뒤 한 줄 마무리, 긴 위임을 백그라운드 작업으로 돌리는 방식(Claude Code의 백그라운드 에이전트를 나비에 맞춘 것)
 related:
@@ -10,7 +10,7 @@ related:
   - process-factory-principles
   - naby-activity-log
   - mcp-oauth-catalog
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # 나비 속도와 작업 위임
@@ -56,6 +56,8 @@ updated: 2026-12-17
 - 그 뒤 `search_skills`를 처음 부를 때 연결을 포함해 0.15초 걸렸다.
 
 ## 3. 참가자 답변 뒤 한 줄 마무리
+
+> **2026-12-18 확장([multi-agent-chat](multi-agent-chat.md) §8.17)**: 한 줄 마무리 전에 검수 게이트(`participants.reviewGate`)가 답변을 요청 기준으로 검사한다. 통과하면 "요청 기준 N개로 확인했어요" 한 줄로, 미달이면 참가자에게 다시 맡긴다. 검수 호출이 실패하면 이 절의 한 줄 마무리로 돌아간다.
 
 설정 `participants.quickWrapup`의 기본값은 켜짐이다(2026-12-16 사용자 요청). 설정 › 나비 › 참가자에서 끌 수 있다.
 
