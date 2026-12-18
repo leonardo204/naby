@@ -8,7 +8,9 @@
 //
 //   * the user's switch, persisted in app.db settings (`remoteAccess.enabled`);
 //   * the `tailscale serve` entry on 8443, re-pointed at this launch's port at
-//     boot, on wake, and whenever the switch turns on (R1–R7, R17);
+//     boot, on wake, and whenever the switch turns on (R1–R7, R17), and retried
+//     on its own until it holds, then checked every 5 min (R17a,
+//     remote-access-watch.ts);
 //   * the guard's remote config — opened only once Tailscale is healthy, the
 //     owner login is known and serve points here (R5, R12);
 //   * the device table, hashes only, persisted (R10, R11);
@@ -22,6 +24,7 @@ import { app, powerMonitor } from 'electron';
 import QRCode from 'qrcode';
 import { DEVICE_PAIR_QUERY_PARAM, type StoredDevice } from './hardening.js';
 import type { EmbeddedServer } from './next-server.js';
+import { createRemoteWatch, type WatchTimers } from './remote-access-watch.js';
 import { onMachineWake, type PowerBlocker } from './telegram-power.js';
 import {
   execCli,
@@ -97,9 +100,10 @@ export type RemoteAccessStatus = {
 export type RemoteAuditEvent =
   | { op: 'enabled' }
   | { op: 'disabled' }
-  | { op: 'serve_set'; localPort: number }
+  | { op: 'serve_set'; localPort: number; reason?: string }
   | { op: 'serve_removed' }
-  | { op: 'serve_failed'; problem: RemoteAccessProblem }
+  | { op: 'serve_failed'; problem: RemoteAccessProblem; reason?: string }
+  | { op: 'serve_recovered'; reason: string }
   | { op: 'pair_issued'; byDevice?: string };
 
 export type SettingsStore = {
@@ -119,6 +123,7 @@ export type RemoteAccessDeps = {
   run?: CliRunner;
   platform?: NodeJS.Platform;
   findCli?: () => string | undefined;
+  timers?: WatchTimers;
 };
 
 export type RemoteAccessController = {
@@ -167,6 +172,20 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
   let queue: Promise<unknown> = Promise.resolve();
   let disposed = false;
   let lastStatusHeal = 0;
+  // A health check that finds a problem while serving tears down only when the
+  // next look (10s later) agrees: one slow `tailscale status` must not sever
+  // every open remote WebSocket.
+  let suspect = false;
+  // Set once a reconcile has failed while switched on; the next success is
+  // logged as a recovery so a reboot race shows up in the activity log.
+  let wasDown = false;
+
+  const live = (): boolean => enabled && server.guard.remoteConfig() !== undefined;
+  const watch = createRemoteWatch({
+    state: () => ({ enabled, live: live() && !suspect, disposed }),
+    tick: () => serial(() => reconcile('watch')),
+    ...(deps.timers ? { timers: deps.timers } : {}),
+  });
 
   // Serialise every Tailscale-touching step: a wake landing during a toggle
   // must not interleave two `serve` calls.
@@ -225,11 +244,21 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
   // serve already points here it changes nothing.
 
   async function reconcile(reason: string): Promise<void> {
+    try {
+      await reconcileOnce(reason);
+    } finally {
+      watch.arm();
+    }
+  }
+
+  async function reconcileOnce(reason: string): Promise<void> {
     if (disposed) return;
     blocker.want('remote-access', enabled); // R16: held while switched on
     if (!enabled) {
       server.setRemote(undefined);
       problem = undefined;
+      suspect = false;
+      wasDown = false;
       return;
     }
     let p = await probeTailscale(true);
@@ -244,20 +273,34 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
         found = 'serve-failed';
       } else {
         log(`[remote-access] serve :${NABY_SERVE_HTTPS_PORT} -> 127.0.0.1:${server.port} (${reason})`);
-        audit({ op: 'serve_set', localPort: server.port });
+        audit({ op: 'serve_set', localPort: server.port, reason });
         p = await probeTailscale(true);
         found = diagnose(p) ?? (p.serve?.pointsHere ? undefined : 'serve-failed');
       }
     }
     if (found) {
-      if (found !== problem) audit({ op: 'serve_failed', problem: found });
+      if (live() && !suspect && reason === 'watch') {
+        suspect = true;
+        log(`[remote-access] health check found ${found}; looking again before closing`);
+        return;
+      }
+      suspect = false;
+      wasDown = true;
+      if (found !== problem) audit({ op: 'serve_failed', problem: found, reason });
       problem = found;
       server.setRemote(undefined); // never half-open
       log(`[remote-access] not serving (${reason}): ${found}`);
       return;
     }
     problem = undefined;
+    suspect = false;
+    if (wasDown) {
+      wasDown = false;
+      audit({ op: 'serve_recovered', reason });
+    }
     const ep = remoteEndpoint(p.self!.dnsName!);
+    const cur = server.guard.remoteConfig();
+    if (cur && cur.hosts[0] === ep.host && cur.ownerLogin === p.self!.loginName) return; // unchanged: no log every 5 min
     server.setRemote({ hosts: [ep.host], origins: [ep.origin], ownerLogin: p.self!.loginName! });
     log(`[remote-access] open at ${ep.url} for ${p.self!.loginName} (${reason})`);
   }
@@ -304,13 +347,12 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
     const p = await probeTailscale();
     const self = p.self;
     const ep = self?.dnsName ? remoteEndpoint(self.dnsName) : undefined;
-    const live = enabled && server.guard.remoteConfig() !== undefined;
-    // SELF-HEAL. Reconcile only runs at boot, on wake and on a switch flip, so a
-    // problem found then (Tailscale installed or logged in only afterwards) would
-    // stick while the settings screen shows every check green. While the switch is
-    // on but not serving, a status read retries the reconcile, throttled so an
-    // open settings screen cannot hammer `tailscale serve`.
-    if (enabled && !live && !disposed && Date.now() - lastStatusHeal >= STATUS_HEAL_MS) {
+    const isLive = live();
+    // SELF-HEAL, the fast path. The watch (R17a) retries on its own with a
+    // backoff of up to 2 min; while someone has the settings screen open, a
+    // status read retries sooner, throttled so the screen cannot hammer
+    // `tailscale serve`.
+    if (enabled && !isLive && !disposed && Date.now() - lastStatusHeal >= STATUS_HEAL_MS) {
       lastStatusHeal = Date.now();
       void serial(() => reconcile('status'));
     }
@@ -318,8 +360,8 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
     // user's fix. Only a serve failure (which the probe cannot see) falls back.
     return {
       enabled,
-      state: !enabled ? 'off' : live ? 'on' : 'error',
-      ...(enabled && !live ? { problem: diagnose(p) ?? problem ?? 'serve-failed' } : {}),
+      state: !enabled ? 'off' : isLive ? 'on' : 'error',
+      ...(enabled && !isLive ? { problem: diagnose(p) ?? problem ?? 'serve-failed' } : {}),
       tailscale: {
         installed: p.installed,
         running: self?.running ?? false,
@@ -431,6 +473,7 @@ export function createRemoteAccess(deps: RemoteAccessDeps): RemoteAccessControll
     async dispose() {
       if (disposed) return;
       disposed = true;
+      watch.stop();
       detachWake();
       blocker.want('remote-access', false);
       await deps.devices.flush();

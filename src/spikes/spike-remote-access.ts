@@ -394,5 +394,176 @@ check('device name sanitised and capped', sanitizeDeviceName('a\u0007b' + 'x'.re
   check('withReason does not mutate its input', frozen.size === 1);
 }
 
+// ===========================================================================
+// R17a — the reboot race: naby starts before Tailscale, nobody opens Settings
+// ===========================================================================
+//
+// The real controller, with `electron` swapped for a stub by a resolve hook
+// (the controller only touches app/powerMonitor/powerSaveBlocker), a fake
+// Tailscale CLI and a fake clock for the watch timer.
+{
+  const { register } = await import('node:module');
+  const stub =
+    'export const app={getLoginItemSettings:()=>({openAtLogin:false}),setLoginItemSettings(){}};' +
+    'export const powerSaveBlocker={start:()=>1,stop(){},isStarted:()=>false};' +
+    'export const powerMonitor={on(){},removeListener(){},isOnBatteryPower:()=>false};' +
+    'export default {};';
+  const hooks = `export async function resolve(s,c,n){ if(s==='electron') return {url:'data:text/javascript,'+encodeURIComponent(${JSON.stringify(stub)}),shortCircuit:true}; return n(s,c); }`;
+  register('data:text/javascript,' + encodeURIComponent(hooks));
+  const { createRemoteAccess } = await import('../../electron/remote-access.js');
+  const watchMod = await import('../../electron/remote-access-watch.js');
+  const { nextWatchDelay, REMOTE_HEALTH_MS, REMOTE_RETRY_FIRST_MS, REMOTE_RETRY_MAX_MS } = watchMod;
+
+  // -- pure backoff -----------------------------------------------------------
+  const delays = [0, 1, 2, 3, 4, 5, 30].map((f) => nextWatchDelay({ enabled: true, live: false, failures: f }));
+  check('watch: retries back off 10s, 20s, 40s, 80s, then 2 min', JSON.stringify(delays) === JSON.stringify([10_000, 20_000, 40_000, 80_000, 120_000, 120_000, 120_000]), delays);
+  check('watch: serving -> 5 min health check', nextWatchDelay({ enabled: true, live: true, failures: 3 }) === REMOTE_HEALTH_MS);
+  check('watch: switched off -> no timer', nextWatchDelay({ enabled: false, live: false, failures: 0 }) === undefined);
+  check('watch: constants', REMOTE_RETRY_FIRST_MS === 10_000 && REMOTE_RETRY_MAX_MS === 120_000);
+
+  // -- fake world ---------------------------------------------------------------
+  const PORT = 55_555;
+  const OLD_PORT = 40_000; // the previous launch's port, left in serve by the reboot
+  const ts = { running: false, servePort: OLD_PORT as number | undefined, statusFailsOnce: 0 };
+  const serveCalls: string[][] = [];
+  const run = async (_cli: string, args: string[]) => {
+    if (args[0] === 'status') {
+      if (ts.statusFailsOnce > 0) {
+        ts.statusFailsOnce--;
+        return { ok: false, stdout: '', stderr: '', timedOut: true };
+      }
+      return ts.running
+        ? { ok: true, stdout: STATUS_OK, stderr: '' }
+        : { ok: false, stdout: '', stderr: 'failed to connect to local tailscaled' };
+    }
+    if (args[0] === 'serve' && args[1] === 'status') {
+      const host = 'office.tail1234.ts.net';
+      const json =
+        ts.servePort === undefined
+          ? '{}'
+          : JSON.stringify({ TCP: { '8443': { HTTPS: true } }, Web: { [`${host}:8443`]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${ts.servePort}` } } } } });
+      return { ok: true, stdout: json, stderr: '' };
+    }
+    if (args[0] === 'serve') {
+      serveCalls.push(args);
+      if (!ts.running) return { ok: false, stdout: '', stderr: 'not running' };
+      const target = args[args.length - 1]!;
+      ts.servePort = Number(target.split(':').pop());
+      return { ok: true, stdout: '', stderr: '' };
+    }
+    return { ok: false, stdout: '', stderr: 'unexpected' };
+  };
+
+  let remote: unknown;
+  let severed = 0;
+  const server = {
+    port: PORT,
+    guard: {
+      remoteConfig: () => remote,
+      loadDevices() {},
+      listDevices: () => [],
+      cancelDevicePairCodes() {},
+    },
+    setRemote(cfg: unknown) {
+      remote = cfg;
+      if (!cfg) severed++;
+    },
+  };
+
+  type Pending = { fn: () => void; at: number; id: number };
+  let now = 0;
+  let nextId = 1;
+  let pending: Pending[] = [];
+  const timers = {
+    set: (fn: () => void, ms: number) => {
+      const t = { fn, at: now + ms, id: nextId++ };
+      pending.push(t);
+      return t.id;
+    },
+    clear: (h: unknown) => {
+      pending = pending.filter((t) => t.id !== h);
+    },
+  };
+  const settle = async () => {
+    for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
+  };
+  const nextDelay = () => (pending.length === 1 ? pending[0]!.at - now : pending.length === 0 ? undefined : -1);
+  const advance = async (ms: number) => {
+    now += ms;
+    for (;;) {
+      const due = pending.filter((t) => t.at <= now).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      pending = pending.filter((t) => t !== due);
+      due.fn();
+      await settle();
+    }
+    await settle();
+  };
+
+  const audits: Array<Record<string, unknown>> = [];
+  const settings = new Map<string, string>([['remoteAccess.enabled', '1']]);
+  const ra = createRemoteAccess({
+    server: server as never,
+    openStore: async () => ({ getSetting: (k: string) => settings.get(k), setSetting: (k: string, v: string) => void settings.set(k, v) }),
+    blocker: { want() {}, held: () => true, reasons: () => [], dispose() {} },
+    log: () => {},
+    audit: (e) => void audits.push({ ...e }),
+    devices: { onDevicesChanged() {}, flush: async () => {} } as never,
+    run,
+    platform: 'linux',
+    findCli: () => '/fake/tailscale',
+    timers,
+  });
+  await settle();
+
+  check('boot before Tailscale: not serving, serve still at the old port', remote === undefined && ts.servePort === OLD_PORT, { remote, port: ts.servePort });
+  check('boot before Tailscale: a retry is planned in 10s (no Settings needed)', nextDelay() === 10_000, nextDelay());
+  check('boot failure is in the activity log with its reason', audits.some((a) => a.op === 'serve_failed' && a.reason === 'boot'), audits);
+
+  await advance(10_000);
+  check('Tailscale still starting: next retry in 20s', remote === undefined && nextDelay() === 20_000, nextDelay());
+
+  ts.running = true; // the Tailscale app finished connecting
+  await advance(20_000);
+  check('Tailscale up: serve re-pointed at THIS launch port', ts.servePort === PORT, ts.servePort);
+  check('Tailscale up: the remote path opens on its own', remote !== undefined);
+  check('recovery logged (serve_set reason watch, serve_recovered)', audits.some((a) => a.op === 'serve_set' && a.reason === 'watch') && audits.some((a) => a.op === 'serve_recovered'), audits);
+  check('serving: next look is the 5-min health check', nextDelay() === REMOTE_HEALTH_MS, nextDelay());
+
+  // Tailscale reset its serve config underneath us.
+  const severedBefore = severed;
+  ts.servePort = undefined;
+  await advance(REMOTE_HEALTH_MS);
+  check('health check: a vanished serve entry is put back', ts.servePort === PORT, ts.servePort);
+  check('health check: re-pointing does not cut open connections', severed === severedBefore && remote !== undefined);
+
+  // One slow `tailscale status` must not sever everyone.
+  ts.statusFailsOnce = 1;
+  await advance(REMOTE_HEALTH_MS);
+  check('health check: one failed probe keeps the path open', remote !== undefined && severed === severedBefore);
+  check('health check: and looks again in 10s', nextDelay() === 10_000, nextDelay());
+  await advance(10_000);
+  check('health check: probe fine again -> still open, back to 5 min', remote !== undefined && nextDelay() === REMOTE_HEALTH_MS, nextDelay());
+
+  // Tailscale really went away: two looks agree -> close.
+  ts.running = false;
+  await advance(REMOTE_HEALTH_MS);
+  check('Tailscale gone: first look keeps it open', remote !== undefined);
+  await advance(10_000);
+  check('Tailscale gone: second look closes the path', remote === undefined && severed === severedBefore + 1);
+  check('Tailscale gone: retries resume with backoff', (nextDelay() ?? 0) >= 10_000 && (nextDelay() ?? 0) <= REMOTE_RETRY_MAX_MS, nextDelay());
+  ts.running = true;
+  await advance(REMOTE_RETRY_MAX_MS);
+  check('Tailscale back: open again without user action', remote !== undefined);
+
+  await ra.setEnabled(false);
+  await settle();
+  check('switched off: no timer left', pending.length === 0, pending.length);
+  await ra.setEnabled(true);
+  await settle();
+  await ra.dispose();
+  check('dispose: no timer left', pending.length === 0, pending.length);
+}
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);
