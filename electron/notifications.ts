@@ -88,6 +88,7 @@
 // which deliberately do not.
 
 import { app, BrowserWindow, Notification } from 'electron';
+import { readNotifyPrefs, recordNotifyOutcome } from './notification-settings.js';
 import {
   NO_RUNS_FINISHED,
   addRunFinished,
@@ -114,7 +115,7 @@ export {
   NO_RUNS_FINISHED,
   NOTIFY_LABEL_MAX,
 } from './notification-copy.js';
-export type { NotifyKind, NotifyLocale, RunsFinishedState } from './notification-copy.js';
+export type { NotifyKind, NotifyLocale, NotifyPermission, RunsFinishedState } from './notification-copy.js';
 
 /**
  * The identifier each kind's banner is posted under.
@@ -238,6 +239,10 @@ function flush(kind: NotifyKind): void {
     // system timeout too — a banner ageing out into the Action Center unread
     // would reset the count in exactly the away-from-desk case this whole
     // mechanism exists for.
+    // What the OS did with it is the only permission signal there is (see
+    // notification-copy.ts): Settings shows the latest.
+    notification.once('show', () => recordNotifyOutcome('allowed'));
+    notification.once('failed', () => recordNotifyOutcome('blocked'));
     notification.show();
     slot.live = notification;
   } catch {
@@ -266,6 +271,9 @@ export function showNotification(input: {
 }): boolean {
   try {
     if (!Notification.isSupported()) return false;
+    // The user's switch in Settings › General › System notifications. Off means
+    // no banner of any kind; the sidebar badges still carry the news.
+    if (!readNotifyPrefs().enabled) return false;
     const slot = slots[input.kind];
     slot.locale = input.locale;
     slot.runs = addRunFinished(slot.runs, input.label);

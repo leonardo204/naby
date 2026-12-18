@@ -40,7 +40,10 @@ import {
   hasRunsToReport,
   isNotifyKind,
   notificationCopy,
+  parseNotifyPrefs,
   sanitizeLabel,
+  systemNotifySettingsUrl,
+  TEST_NOTIFY_COPY,
 } from '../../electron/notification-copy.js';
 
 type Check = { name: string; pass: boolean; evidence: string };
@@ -294,6 +297,45 @@ record(
     /setTimeout\(\(\) => flush\(kind\), COALESCE_MS\)/.test(notificationsSrc) &&
     /slot\.flushTimer\.unref\?\.\(\)/.test(notificationsSrc),
   `${notificationsSrc.match(/COALESCE_MS\s*=\s*(\d+)/)?.[1] ?? '?'}ms, unref'd so it never holds the app open`,
+);
+
+// ---- (f) Settings › General › System notifications -------------------------
+const settingsSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../electron/notification-settings.ts'), 'utf8');
+record(
+  '(f1) a broken prefs file reads as ON with nothing known — it must not silence the app',
+  parseNotifyPrefs(null).enabled === true &&
+    parseNotifyPrefs('x').enabled === true &&
+    parseNotifyPrefs({ enabled: 'no' }).enabled === true &&
+    parseNotifyPrefs({ enabled: false }).enabled === false &&
+    parseNotifyPrefs({ enabled: true, last: { result: 'maybe', at: 1 } }).last === undefined &&
+    parseNotifyPrefs({ enabled: true, last: { result: 'blocked', at: 5 } }).last?.result === 'blocked',
+  'null/garbage → enabled; an unknown result is dropped',
+);
+record(
+  '(f2) the test banner has fixed words in both languages',
+  TEST_NOTIFY_COPY.ko.title.length > 0 && TEST_NOTIFY_COPY.en.title.length > 0 && TEST_NOTIFY_COPY.ko.body !== TEST_NOTIFY_COPY.en.body,
+  `ko="${TEST_NOTIFY_COPY.ko.title}"`,
+);
+record(
+  '(f3) the OS page: macOS names this app, Windows opens its notifications page, Linux has none',
+  systemNotifySettingsUrl('darwin', 'dev.naby.app') ===
+    'x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.naby.app' &&
+    systemNotifySettingsUrl('win32', 'x') === 'ms-settings:notifications' &&
+    systemNotifySettingsUrl('linux', 'x') === undefined,
+  'darwin/win32/linux',
+);
+record(
+  '(f4) the switch gates every banner, and real banners report what the OS did',
+  /if \(!readNotifyPrefs\(\)\.enabled\) return false;/.test(notificationsSrc) &&
+    /once\('show', \(\) => recordNotifyOutcome\('allowed'\)\)/.test(notificationsSrc) &&
+    /once\('failed', \(\) => recordNotifyOutcome\('blocked'\)\)/.test(notificationsSrc),
+  'notifications.ts showNotification + flush',
+);
+record(
+  '(f5) the test banner is the only other construction, and it has no renderer text',
+  (settingsSrc.match(/new Notification\(/g) ?? []).length === 1 &&
+    /TEST_NOTIFY_COPY\[locale\]/.test(settingsSrc),
+  'notification-settings.ts',
 );
 
 console.log('\n=== SPIKE-NOTIFY — what an OS notification is allowed to say ===\n');

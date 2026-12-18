@@ -414,6 +414,23 @@ const notifications = {
       locale: input.locale ?? 'en',
       label: input.label ?? '',
     }),
+  /** Settings › General › System notifications. `permission` is what the OS did
+   *  with the last banner ('allowed' | 'blocked'), 'unknown' before any, and
+   *  'unsupported' where the platform has none — the OS offers no way to ask. */
+  state: (): Promise<Result<NotificationStateView>> => ipcRenderer.invoke('notify:state'),
+  setEnabled: (on: boolean): Promise<Result<NotificationStateView>> => ipcRenderer.invoke('notify:set-enabled', { on }),
+  /** Show the fixed test banner and resolve with what the OS did. */
+  test: (locale?: 'en' | 'ko'): Promise<Result<NotificationStateView>> =>
+    ipcRenderer.invoke('notify:test', { locale: locale ?? 'en' }),
+  openSystemSettings: (): Promise<Result<{ opened: boolean }>> => ipcRenderer.invoke('notify:open-system-settings'),
+};
+
+type NotificationStateView = {
+  supported: boolean;
+  enabled: boolean;
+  permission: 'allowed' | 'blocked' | 'unknown' | 'unsupported';
+  checkedAt?: number;
+  canOpenSystemSettings: boolean;
 };
 
 /**

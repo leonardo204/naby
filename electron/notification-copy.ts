@@ -227,3 +227,54 @@ export function notificationCopy(
   const entry = COPY[kind][locale];
   return { title: entry.title, body: entry.body(label, asNotifyCount(count)) };
 }
+
+// ---------------------------------------------------------------------------
+// Settings › General › System notifications
+// ---------------------------------------------------------------------------
+//
+// THE OS DOES NOT SAY WHETHER IT ALLOWS US. Electron has no call that reads the
+// macOS (or Windows) notification permission. What it does have is the outcome of
+// a real banner: `show` when the OS drew it, `failed` when it refused. So the
+// status in Settings is "what the OS did the last time naby tried", with the time,
+// and a test banner is how the user asks again.
+
+/** What the OS did with the last banner naby tried to show. */
+export type NotifyPermission = 'allowed' | 'blocked' | 'unknown' | 'unsupported';
+
+/** The user's switch and the last outcome, as stored in userData/notifications.json. */
+export interface NotifyPrefs {
+  enabled: boolean;
+  last?: { result: 'allowed' | 'blocked'; at: number };
+}
+
+export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = { enabled: true };
+
+/** Read the stored prefs. Anything unreadable is the default: notifications on,
+ *  nothing known — a broken file must not silence the app. */
+export function parseNotifyPrefs(raw: unknown): NotifyPrefs {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_NOTIFY_PREFS };
+  const r = raw as Record<string, unknown>;
+  const enabled = typeof r.enabled === 'boolean' ? r.enabled : true;
+  const l = r.last as Record<string, unknown> | undefined;
+  const last =
+    l && (l.result === 'allowed' || l.result === 'blocked') && typeof l.at === 'number' && Number.isFinite(l.at)
+      ? { result: l.result as 'allowed' | 'blocked', at: l.at as number }
+      : undefined;
+  return last ? { enabled, last } : { enabled };
+}
+
+/** The test banner. Fixed text like every other kind; not reachable from `notify:show`. */
+export const TEST_NOTIFY_COPY: Record<NotifyLocale, { title: string; body: string }> = {
+  en: { title: 'naby notifications work', body: 'This is how naby lets you know when work finishes or needs you.' },
+  ko: { title: '나비 알림이 잘 와요', body: '작업이 끝나거나 확인이 필요할 때 이렇게 알려 드려요.' },
+};
+
+/** Where the OS keeps this app's notification switch, or undefined when there is
+ *  no page to open (Linux desktops differ too much to guess). */
+export function systemNotifySettingsUrl(platform: string, bundleId: string): string | undefined {
+  if (platform === 'darwin') {
+    return `x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=${encodeURIComponent(bundleId)}`;
+  }
+  if (platform === 'win32') return 'ms-settings:notifications';
+  return undefined;
+}

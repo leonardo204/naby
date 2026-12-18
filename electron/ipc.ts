@@ -52,10 +52,17 @@ import type { WhatsNewStore } from './whats-new.js';
 import { nabyVersion } from './app-version.js';
 import {
   asNotifyLocale,
+  clearRunsFinished,
   isNotifyKind,
   sanitizeLabel,
   showNotification,
 } from './notifications.js';
+import {
+  notificationState,
+  openSystemNotificationSettings,
+  setNotificationsEnabled,
+  testNotification,
+} from './notification-settings.js';
 import type { ProviderDescription, ProviderProfile } from '../dist/naby-runtime.mjs';
 import { isChatgptOauthEnabled } from '../src/providers/chatgpt-oauth.js';
 import type { SpeechController } from './speech.js';
@@ -245,6 +252,13 @@ export const CHANNELS = [
   // WHETHER to fire is decided in the renderer, which is the only place that
   // knows whether the user is already looking at the session in question.
   'notify:show',
+  // Settings › General › System notifications: the switch, what the OS did with
+  // the last banner, a fixed test banner, and the OS page that allows them.
+  // None of them takes text.
+  'notify:state',
+  'notify:set-enabled',
+  'notify:test',
+  'notify:open-system-settings',
 
   // BROWSER ACCESS (specs/browser-access.md R1, R8). Open the same machine's
   // default browser on a one-time pair URL, revoke every browser token, and
@@ -815,6 +829,21 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
       return ok({ openAtLogin: ra.setOpenAtLogin(on) });
     });
   }
+
+  handle('notify:state', () => ok(notificationState()));
+  handle('notify:set-enabled', (payload) => {
+    const { on } = asObject(payload);
+    if (typeof on !== 'boolean') return fail('INTERNAL', 'on must be a boolean');
+    const state = setNotificationsEnabled(on);
+    // Off takes back a banner that is pending or on screen.
+    if (!on) clearRunsFinished();
+    return ok(state);
+  });
+  handle('notify:test', async (payload) => {
+    const { locale } = asObject(payload);
+    return ok(await testNotification(asNotifyLocale(locale)));
+  });
+  handle('notify:open-system-settings', async () => ok({ opened: await openSystemNotificationSettings() }));
 
   handle('notify:show', (payload) => {
     const { kind, locale, label } = asObject(payload);
