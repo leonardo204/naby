@@ -641,6 +641,14 @@ export function detectVoiceDeviation(input: {
   answer: string;
   userText: string;
   fingerprint?: StyleFingerprint;
+  /**
+   * The language the answer must be in, when the caller knows it better than the
+   * turn's text does — a turn started by a system notice, whose "user" text is our
+   * own English. Given, it replaces both the reading of `userText` and the
+   * directive check (the notice itself names a language, which would otherwise
+   * switch the check off).
+   */
+  userLanguage?: VoiceLanguage;
 }): VoiceDeviation | undefined {
   const prose = stripNonProse(input.answer);
   // An answer that is entirely code, a path or a marker has no surface to correct.
@@ -653,7 +661,9 @@ export function detectVoiceDeviation(input: {
   // is a turn whose answer's language was CHOSEN. Measuring a deviation there and
   // "correcting" it is the layer undoing the request.
   const answerKorean = readsAsKorean(prose);
-  if (!hasLanguageDirective(input.userText)) {
+  if (input.userLanguage !== undefined) {
+    if (answerKorean !== undefined && (answerKorean ? 'korean' : 'other') !== input.userLanguage) return 'language';
+  } else if (!hasLanguageDirective(input.userText)) {
     // ONE implementation of "which language is the user writing in", shared with
     // the verifier's target (`voiceUserLanguage`). Two copies of this judgement is
     // how a rewrite gets measured against one answer and checked against another.
@@ -752,13 +762,33 @@ export function shouldRestyle(input: {
  * IT NAMES NO LANGUAGE. Which language is right is a fact about the turn the model
  * is already holding.
  */
-export function renderVoiceLanguageLine(): string {
+export function renderVoiceLanguageLine(fixed?: VoiceAppLanguage): string {
+  // A TURN NOBODY TYPED (a background-job report) has no user words to read the
+  // language from: its only "user" message is our English notice, and the model
+  // mirrored it. There the language the user set the app to is named outright.
+  if (fixed) {
+    return (
+      `This turn was started by a system notice, not by the user. Answer in ${VOICE_LANGUAGE_NAME[fixed]} — ` +
+      'the language the user set naby to — even though the notice, the logs and the tool ' +
+      'output are in another language.'
+    );
+  }
   return (
     'Answer in the language the user wrote this turn in, even when the material you are ' +
     'working from — logs, code, quoted documents, tool output, subagent reports, ' +
     'background-task notifications — is in another language. When they ask for a ' +
     'specific language, or for a translation, that language wins instead.'
   );
+}
+
+/** The app's UI language (Settings › Language), as the shell resolves it. */
+export type VoiceAppLanguage = 'ko' | 'en';
+
+export const VOICE_LANGUAGE_NAME: Record<VoiceAppLanguage, string> = { ko: 'Korean', en: 'English' };
+
+/** The app language in this file's two-valued terms. */
+export function voiceLanguageOfApp(lang: VoiceAppLanguage): VoiceLanguage {
+  return lang === 'ko' ? 'korean' : 'other';
 }
 
 // ---------------------------------------------------------------------------
@@ -850,6 +880,9 @@ export function buildVoicePrompt(input: {
   /** Which job this is (`voiceRewriteMode`). Defaults to the narrow one: a caller
    *  that says nothing gets the rules that change the least. */
   mode?: VoiceRewriteMode;
+  /** Names the language a 'language' rewrite renders into, when the user's text
+   *  cannot (a turn started by a system notice). */
+  targetLanguageName?: string;
 }): { system: string; user: string } {
   const mode: VoiceRewriteMode = input.mode ?? 'style';
   // THE LANGUAGE RULE IS THE ONE THING THAT DIFFERS BETWEEN THE TWO JOBS, so it is
@@ -866,7 +899,9 @@ export function buildVoicePrompt(input: {
   const languageRules =
     mode === 'language'
       ? [
-          '- Render the answer in the language the USER wrote in. That is the whole point of this',
+          input.targetLanguageName
+            ? `- Render the answer in ${input.targetLanguageName}, the language the user set naby to. That is the whole point of this`
+            : '- Render the answer in the language the USER wrote in. That is the whole point of this',
           '  call: translate faithfully, sentence for sentence, and change nothing else.',
           '- Code, commands, identifiers, paths, URLs and log lines are NOT translated. Copy them.',
           '- In Korean, write polite everyday Korean (해요체 or 합니다체), never the plain 한다체.',

@@ -1874,6 +1874,8 @@ export {
   verifyVoiceRewrite,
   voiceRewriteMode,
   voiceUserLanguage,
+  voiceLanguageOfApp,
+  VOICE_LANGUAGE_NAME,
   VOICE_ENDING_DOMINANCE,
   VOICE_KOREAN_PRESENCE,
   VOICE_LENGTH_FACTOR,
@@ -1888,6 +1890,7 @@ export {
   type VoiceDeviation,
   type VoiceInvariants,
   type VoiceLanguage,
+  type VoiceAppLanguage,
   type VoiceRewriteMode,
   type VoiceVerifyOptions,
 } from './runtime/voice.js';
