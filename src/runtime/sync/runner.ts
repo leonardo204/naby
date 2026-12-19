@@ -43,7 +43,7 @@ import {
 } from './codec.js';
 import { itemId, openDataAsync, sealData, sealDataAsync, sha256Hex, type SyncKeyBundle } from './crypto.js';
 import { mergeMeta, relate } from './merge.js';
-import { gitCommonId, normalizeGitRemote, randomCommonId } from './project-map.js';
+import { cloneableGitUrl, gitCommonId, normalizeGitRemote, randomCommonId } from './project-map.js';
 import {
   isPlaceholderCwd,
   placeholderCwd,
@@ -61,8 +61,23 @@ export type SyncEnv = {
   isRunning(sessionId: string): boolean;
   /** Facts about a local project. `excluded` projects never sync (Teams). */
   projectInfo(cwd: string): { excluded: boolean; chatOnly: boolean };
-  /** The project's git remote and its path inside the repository, if any. */
-  gitInfo?(cwd: string): Promise<{ remote: string; relPath: string } | undefined>;
+  /** The project's git remote and its path inside the repository, if any;
+   *  with the checked-out branch when there is one. */
+  gitInfo?(cwd: string): Promise<{ remote: string; relPath: string; branch?: string } | undefined>;
+  /**
+   * CLONE A RECEIVED GIT PROJECT (plan-naby 2.3b): no folder of that repository
+   * here, so the host clones `url` into its projects folder and answers the
+   * folder for `relPath` inside it. The host throttles retries and never asks
+   * for credentials; a failure is an answer, not a throw.
+   */
+  cloneGitProject?(req: { url: string; normalizedRemote: string; branch?: string; relPath: string; title?: string }): Promise<{ cwd: string } | { error: string }>;
+  /**
+   * THE CODE OF A LINKED GIT PROJECT (plan-naby 2.3b): what is not committed
+   * or not pushed here, and — after a fetch the host may throttle, `fetchNow`
+   * asks for one regardless — the commits upstream fast-forwarded in when
+   * nothing here is in the way. Never throws.
+   */
+  gitCheck?(cwd: string, opts: { fetchNow: boolean }): Promise<GitCodeState | undefined>;
   /** A folder on this device for a received git project, if one exists. */
   findGitFolder?(normalizedRemote: string, relPath: string): Promise<string | undefined>;
   /** A new folder for a received chat-only project. */
@@ -74,6 +89,26 @@ export type SyncEnv = {
   /** Apply a received layout; projects it does not name keep their place. */
   writeLayout?(layout: SidebarLayout): void;
 };
+
+/** `cloneGitProject`'s answer while a clone runs in the background: link on a later pass. */
+export const CLONING = 'cloning';
+
+/** One git project's code on this device (plan-naby 2.3b). */
+export type GitCodeState = {
+  /** Uncommitted changes (tracked and untracked, .gitignore respected). */
+  dirty: number;
+  /** Commits not pushed to the upstream. */
+  ahead: number;
+  /** Commits upstream not here, after the pull (0 when pulled). */
+  behind: number;
+  /** Commits fast-forwarded in by this check. */
+  pulled?: number;
+  /** Why newer commits upstream were not taken. */
+  blocked?: 'dirty' | 'diverged' | 'no-upstream' | 'fetch-failed';
+};
+
+/** What the sync screen says about a project's code (plan-naby 2.3b). */
+export type CodeReport = GitCodeState & { commonId: string; title?: string; cwd: string };
 
 export type SidebarLayout = { order: string[]; groups: { id: string; name: string; collapsed: boolean; cwds: string[] }[] };
 
@@ -91,6 +126,14 @@ export type SyncReport = {
   /** Folders whose conversations changed here, and whether projects appeared. */
   changedCwds: string[];
   projectsChanged: boolean;
+  /** Git projects whose code is not in step (uncommitted, unpushed, not taken). */
+  code: CodeReport[];
+  /** Received git projects cloned here this pass, by common id. */
+  cloned: string[];
+  /** Received git projects that could not be cloned, and why. */
+  cloneFailed: { commonId: string; title?: string; error: string }[];
+  /** Received git projects being cloned in the background right now. */
+  cloning: string[];
 };
 
 export type SyncRunnerOptions = {
@@ -171,6 +214,10 @@ export class SyncRunner {
       staleKey: false,
       changedCwds: [],
       projectsChanged: false,
+      code: [],
+      cloned: [],
+      cloneFailed: [],
+      cloning: [],
     };
     try {
       for (let pass = 0; pass < MAX_PASSES; pass++) {
@@ -179,6 +226,8 @@ export class SyncRunner {
         await this.send();
         if (!this.needsAnotherPass) break;
       }
+      // The code itself travels through the git remote, not this server.
+      await this.syncCode();
       return this.report;
     } catch (e) {
       if (e instanceof StaleKeyStop) {
@@ -687,7 +736,10 @@ export class SyncRunner {
     if (row.idKind === 'git' && row.localCwd) {
       const g = await this.o.env.gitInfo?.(row.localCwd);
       const norm = g ? normalizeGitRemote(g.remote) : undefined;
-      if (g && norm) git = { remote: norm, relPath: g.relPath };
+      if (g && norm) {
+        const url = cloneableGitUrl(g.remote);
+        git = { remote: norm, relPath: g.relPath, ...(url ? { url } : {}), ...(g.branch ? { branch: g.branch } : {}) };
+      }
     }
     const local = row.localCwd ? this.s.listProjects().find((p) => p.cwd === row.localCwd) : undefined;
     const title = local?.title ?? row.title;
@@ -735,6 +787,75 @@ export class SyncRunner {
         this.report.sent++;
       } else this.noteRefusal(r);
     }
+  }
+
+  // ---- the code (plan-naby 2.3b) ------------------------------------------------
+  //
+  // Conversations travel through this server; CODE travels through the
+  // project's own git remote. So after the records: a received git project with
+  // no folder here is cloned and linked, and every linked git project is checked
+  // — uncommitted or unpushed work is reported (the other device cannot get it
+  // yet), and newer commits upstream are fast-forwarded in when nothing here is
+  // in the way. Per-device state is NOT put in the shared project record: the
+  // record has one writer at a time, and two devices would overwrite each
+  // other's counts every pass.
+
+  private async syncCode(): Promise<void> {
+    const env = this.o.env;
+    if (!env.gitCheck && !env.cloneGitProject) return;
+    for (const row of this.s.syncListProjects()) {
+      if (row.dismissed || !row.enabled || row.chatOnly || row.idKind !== 'git') continue;
+      try {
+        if (!row.localCwd) await this.cloneProject(row);
+        const linked = this.projectRowById(row.commonId);
+        if (!linked?.localCwd || !env.gitCheck) continue;
+        if (env.projectInfo(linked.localCwd).excluded) continue;
+        const fetchNow = this.report.changedCwds.includes(linked.localCwd) || this.report.cloned.includes(row.commonId);
+        const st = await env.gitCheck(linked.localCwd, { fetchNow });
+        if (!st) continue;
+        if (st.pulled && !this.report.changedCwds.includes(linked.localCwd)) this.report.changedCwds.push(linked.localCwd);
+        if (st.dirty > 0 || st.ahead > 0 || st.blocked || st.pulled) {
+          const title = this.s.listProjects().find((p) => p.cwd === linked.localCwd)?.title ?? linked.title;
+          this.report.code.push({ ...st, commonId: row.commonId, ...(title ? { title } : {}), cwd: linked.localCwd });
+        }
+      } catch {
+        // One project's git must not stop the others, or the pass.
+      }
+    }
+  }
+
+  private async cloneProject(row: SyncProjectRow): Promise<void> {
+    const env = this.o.env;
+    const st = this.s.syncGetState(this.id('project', row.commonId));
+    const rec = st?.base ? (JSON.parse(st.base) as ProjectRecord) : undefined;
+    const g = rec?.git;
+    if (!g) return;
+    // Opened here meanwhile (the user added the folder as a project)?
+    let cwd = await env.findGitFolder?.(g.remote, g.relPath);
+    if (!cwd) {
+      if (!g.url || !env.cloneGitProject) return;
+      const r = await env.cloneGitProject({
+        url: g.url,
+        normalizedRemote: g.remote,
+        ...(g.branch ? { branch: g.branch } : {}),
+        relPath: g.relPath,
+        ...(rec.title ? { title: rec.title } : {}),
+      });
+      if ('error' in r && r.error === CLONING) {
+        this.report.cloning.push(row.commonId);
+        return;
+      }
+      if ('error' in r) {
+        this.report.cloneFailed.push({ commonId: row.commonId, ...(rec.title ? { title: rec.title } : {}), error: r.error });
+        return;
+      }
+      cwd = r.cwd;
+      this.report.cloned.push(row.commonId);
+    }
+    if (this.s.listProjects().some((p) => p.cwd === cwd)) return; // already a project: the user merges (§3)
+    linkProjectFolder(this.s, row.commonId, cwd);
+    this.report.projectsChanged = true;
+    if (!this.report.changedCwds.includes(cwd)) this.report.changedCwds.push(cwd);
   }
 
   // ---- the sidebar layout ----------------------------------------------------

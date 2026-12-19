@@ -32,6 +32,27 @@ export function normalizeGitRemote(url: string): string | undefined {
   return s.toLowerCase();
 }
 
+/**
+ * A remote another device can clone (plan-naby 2.3b), or undefined. Only the
+ * network forms git clones from a URL — https, ssh, git, and scp-style
+ * `user@host:path`; a local path or `file://` means nothing elsewhere, and
+ * transport helpers (`ext::`) are never passed on. Credentials in an http(s)
+ * URL (`https://user:token@host/…`) are removed, and an ssh password with
+ * them; the ssh user name (`git@`) stays, it is not a secret.
+ */
+export function cloneableGitUrl(url: string): string | undefined {
+  const s = url.trim();
+  if (!s || s.startsWith('-') || /\s/.test(s)) return undefined;
+  if (/^[^@/:\s]+@[^:/\s]+:[^/].*$/.test(s) && !s.includes('://')) return s;
+  const m = /^(https?|ssh|git):\/\/(?:([^@/]*)@)?([^/@]+\/.+)$/i.exec(s);
+  if (!m) return undefined;
+  const scheme = m[1]!.toLowerCase();
+  const user = m[2];
+  const rest = m[3]!;
+  if (scheme === 'ssh' && user && !user.includes(':')) return `ssh://${user}@${rest}`;
+  return `${scheme}://${rest}`;
+}
+
 export function gitCommonId(normalizedRemote: string, relPath: string): string {
   const rel = relPath.replace(/\\/g, '/').replace(/^\.?\/*/, '').replace(/\/+$/, '');
   return `git:${sha256Hex(`${normalizedRemote}|${rel}`).slice(0, 32)}`;

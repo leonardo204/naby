@@ -67,8 +67,15 @@ export type ProjectRecord = {
   idKind: 'git' | 'random';
   chatOnly: boolean;
   pinned?: boolean;
-  /** For git projects: the normalized remote and the path inside the repo. */
-  git?: { remote: string; relPath: string };
+  /**
+   * For git projects: the normalized remote and the path inside the repo.
+   * `url` (plan-naby 2.3b) is what a device without the repository clones —
+   * the remote as configured, credentials removed (`cloneableGitUrl`); absent
+   * for a remote no other machine can reach (a local path). `branch` is the
+   * branch checked out when the record was written, for the clone's checkout.
+   * Both optional: an older app neither writes nor needs them.
+   */
+  git?: { remote: string; relPath: string; url?: string; branch?: string };
 };
 
 /**

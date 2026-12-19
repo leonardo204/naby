@@ -17,6 +17,11 @@
 //   (p6) a conversation started on A is continued on B by an engine that is
 //        handed A's whole transcript (what a new device does: no resume handle,
 //        the transcript is replayed).
+//   (p13) plan-naby 2.3b, the code: a received git project is cloned and linked
+//        (credentials never travel); a failed clone leaves it unlinked and says
+//        why; a local-path remote is not cloned; uncommitted or unpushed work is
+//        reported, a clean project is not, and a project whose conversations
+//        changed is fetched at once.
 //
 // Run: npm run spike:sync-projects
 
@@ -33,6 +38,8 @@ import { linkProjectFolder, setProjectSync, SyncRunner, type SidebarLayout, type
 import { decodePlain } from '../runtime/sync/codec.js';
 import { openData, type SyncKeyBundle } from '../runtime/sync/crypto.js';
 import { placeholderCwd } from '../runtime/sync/store.js';
+import { cloneableGitUrl } from '../runtime/sync/project-map.js';
+import type { GitCodeState } from '../runtime/sync/runner.js';
 
 type Check = { name: string; pass: boolean; evidence: string };
 const checks: Check[] = [];
@@ -48,6 +55,9 @@ type Dev = {
   layout: SidebarLayout;
   git: Map<string, string>;
   made: string[];
+  branch: Map<string, string>;
+  clone?: (req: { url: string; normalizedRemote: string; branch?: string; relPath: string; title?: string }) => Promise<{ cwd: string } | { error: string }>;
+  check?: (cwd: string, o: { fetchNow: boolean }) => Promise<GitCodeState | undefined>;
 };
 
 async function world() {
@@ -70,11 +80,14 @@ async function world() {
   await cl(tokA).approve(reg.device_id, { wrapped_keys: wrapKeys(keys, kB.publicKey), approver_public_key: kA.publicKey, approval_mac: 't', key_version: 1 });
   const make = (home: string, tok: string): Dev => {
     const store = new SqliteStore({ path: join(root, `d${++n}.db`) });
-    const dev: Dev = { store, runner: undefined as never, home, layout: { order: [], groups: [] }, git: new Map(), made: [] };
+    const dev: Dev = { store, runner: undefined as never, home, layout: { order: [], groups: [] }, git: new Map(), made: [], branch: new Map() };
     const env: SyncEnv = {
       isRunning: () => false,
       projectInfo: (cwd) => ({ excluded: cwd === `${home}/teams`, chatOnly: cwd.startsWith(`${home}/chats/`) }),
-      gitInfo: async (cwd) => (dev.git.has(cwd) ? { remote: dev.git.get(cwd)!, relPath: '' } : undefined),
+      gitInfo: async (cwd) =>
+        dev.git.has(cwd) ? { remote: dev.git.get(cwd)!, relPath: '', ...(dev.branch.has(cwd) ? { branch: dev.branch.get(cwd)! } : {}) } : undefined,
+      cloneGitProject: async (req) => (dev.clone ? dev.clone(req) : { error: 'clone-off' }),
+      gitCheck: async (cwd, o) => dev.check?.(cwd, o),
       findGitFolder: async (norm) => [...dev.git].find(([, r]) => r.includes(norm.split('/').slice(1).join('/')))?.[0],
       createChatFolder: (title) => {
         const base = `${home}/chats/${title ?? 'chat'}`;
@@ -374,6 +387,102 @@ async function main() {
       '(p12) the unsent count is 0 after a pass (Teams, non-project folders and empty conversations never count) and 1 after one change',
       after === 0 && changed === 1,
       `after pass=${after} after a change=${changed}`,
+    );
+  }
+
+  // (p13) the code travels through git (plan-naby 2.3b)
+  {
+    // The URL a record may carry.
+    const urls: [string, string | undefined][] = [
+      ['https://alice:ghp_SECRET@github.example/team/svc.git', 'https://github.example/team/svc.git'],
+      ['https://github.example/team/svc', 'https://github.example/team/svc'],
+      ['git@github.example:team/svc.git', 'git@github.example:team/svc.git'],
+      ['ssh://git@host.example:2222/team/svc.git', 'ssh://git@host.example:2222/team/svc.git'],
+      ['ssh://git:pw@host.example/team/svc.git', 'ssh://host.example/team/svc.git'],
+      ['/Users/me/repos/svc.git', undefined],
+      ['file:///Users/me/repos/svc.git', undefined],
+      ['ext::sh -c touch% /tmp/pwned', undefined],
+      ['--upload-pack=touch /tmp/x', undefined],
+    ];
+    const bad = urls.filter(([i, want]) => cloneableGitUrl(i) !== want);
+    record('(p13a) cloneableGitUrl: credentials removed, local paths and transport helpers refused', bad.length === 0, bad.length ? JSON.stringify(bad.map(([i]) => [i, cloneableGitUrl(i)])) : `${urls.length} cases`);
+
+    // A has the repository; B does not: B clones and links.
+    const { A, B, server, keys } = await world();
+    A.store.upsertProject('/a/svc', { title: 'Service' });
+    A.git.set('/a/svc', 'https://alice:ghp_SECRET@github.example/team/svc.git');
+    A.branch.set('/a/svc', 'develop');
+    const sid = chat(A, '/a/svc', 'Fix login', [['fix it', 'done']]);
+    const asked: { url: string; branch?: string }[] = [];
+    B.clone = async (req) => {
+      asked.push({ url: req.url, ...(req.branch ? { branch: req.branch } : {}) });
+      B.git.set('/b/code/svc', 'https://github.example/team/svc.git');
+      return { cwd: '/b/code/svc' };
+    };
+    await A.runner.runOnce();
+    const plain = (JSON.parse(server.dump('u1')).objects as { id: string; rev: number; keyVersion: number; data: string | null }[])
+      .filter((o) => o.data)
+      .map((o) => openData(keys as SyncKeyBundle, { userId: 'u1', id: o.id, rev: o.rev, keyVersion: o.keyVersion }, o.data!).toString());
+    const recB = await B.runner.runOnce();
+    const proj = B.store.listProjects().map((p) => p.cwd);
+    const sess = B.store.syncListSessions().find((x) => x.sessionId === sid);
+    record(
+      '(p13b) a received git project is cloned from the record URL on its branch, linked, and its conversation moves in; no token travels',
+      asked.length === 1 && asked[0]!.url === 'https://github.example/team/svc.git' && asked[0]!.branch === 'develop' &&
+        proj.includes('/b/code/svc') && !proj.some((c) => c.startsWith('naby-sync:')) && sess?.cwd === '/b/code/svc' &&
+        recB.cloned.length === 1 && plain.every((x) => !x.includes('ghp_SECRET')),
+      `asked=${JSON.stringify(asked)} projects=${proj.join(',')} session cwd=${sess?.cwd} cloned=${recB.cloned.length}`,
+    );
+
+    // A second pass does not clone again.
+    await B.runner.runOnce();
+    record('(p13c) once linked, nothing is cloned again', asked.length === 1, `clone calls=${asked.length}`);
+  }
+  {
+    const { A, B } = await world();
+    A.store.upsertProject('/a/svc', {});
+    A.git.set('/a/svc', 'git@github.example:team/private.git');
+    chat(A, '/a/svc', 'Work', [['x', 'y']]);
+    B.clone = async () => ({ error: 'auth' });
+    await A.runner.runOnce();
+    const r = await B.runner.runOnce();
+    const stillPlaceholder = B.store.listProjects().some((p) => p.cwd.startsWith('naby-sync:'));
+    record('(p13d) a clone that fails leaves the project unlinked and reports why', stillPlaceholder && r.cloneFailed[0]?.error === 'auth', JSON.stringify(r.cloneFailed));
+
+    const { A: A2, B: B2 } = await world();
+    A2.store.upsertProject('/a/local', {});
+    A2.git.set('/a/local', '/Users/me/repos/local.git'); // a local-path remote
+    chat(A2, '/a/local', 'Work', [['x', 'y']]);
+    let calls = 0;
+    B2.clone = async () => {
+      calls++;
+      return { error: 'x' };
+    };
+    await A2.runner.runOnce();
+    await B2.runner.runOnce();
+    record('(p13e) a local-path remote is never cloned (nothing to clone from elsewhere)', calls === 0, `clone calls=${calls}`);
+  }
+  {
+    const { A, B } = await world();
+    A.store.upsertProject('/a/svc', { title: 'Service' });
+    B.store.upsertProject('/b/svc', {});
+    A.git.set('/a/svc', 'git@github.example:team/svc.git');
+    B.git.set('/b/svc', 'https://github.example/team/svc');
+    const seen: { cwd: string; fetchNow: boolean }[] = [];
+    A.check = async () => ({ dirty: 2, ahead: 1, behind: 0 });
+    B.check = async (cwd, o) => {
+      seen.push({ cwd, fetchNow: o.fetchNow });
+      return { dirty: 0, ahead: 0, behind: 0 };
+    };
+    chat(A, '/a/svc', 'Work', [['x', 'y']]);
+    const ra = await A.runner.runOnce();
+    const rb = await B.runner.runOnce();
+    const rb2 = await B.runner.runOnce();
+    record(
+      '(p13f) uncommitted/unpushed work is reported; a clean project is not; changed conversations fetch at once, quiet passes leave the fetch to the host',
+      ra.code.length === 1 && ra.code[0]!.dirty === 2 && ra.code[0]!.ahead === 1 && ra.code[0]!.title === 'Service' &&
+        rb.code.length === 0 && seen[0]?.fetchNow === true && seen[seen.length - 1]?.fetchNow === false && rb2.code.length === 0,
+      `A=${JSON.stringify(ra.code)} B checks=${JSON.stringify(seen)}`,
     );
   }
 
