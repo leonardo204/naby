@@ -129,7 +129,10 @@ jobs:
   macos:
     name: macOS (dmg + zip, signed & notarised)
     needs: [release-notes, release-draft]
-    runs-on: macos-latest
+    # Pinned to macos-15 (arm64) rather than the moving `macos-latest` alias:
+    # v1.59.1's arm64 job was never acquired three times in a row ("not acquired
+    # by Runner of type hosted", arm64 capacity) on `macos-latest`.
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
