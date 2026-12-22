@@ -35,6 +35,15 @@
 // name diff overstates what is gone). No new model ids; the live probe resolves
 // `default` to Opus 5.5 (it was Fable 5.2 under 0.3.322), which naby does not rely
 // on — `pickCatalogValue` picks opus/fable rows by value.
+// Re-checked against SDK 0.3.355 / CLI **2.1.355** on 2026-12-22: every name below
+// is still present. New model ids `claude-opus-5-6` and `claude-sonnet-5-6`; the
+// live probe resolves default/opus → Opus 5.6, sonnet → Sonnet 5.6, fable → Fable
+// 5.2, haiku → Haiku 5.5, and still lists `claude-opus-5-5` / `claude-sonnet-5-5`
+// as concrete rows. Model-related names new since 0.3.346 (read as names only,
+// their behaviour not read, so NOT listed): `CLAUDE_CODE_SWITCH_MODELS`,
+// `CLAUDE_CODE_WEB_SEARCH_MODEL`, `CLAUDE_CODE_HOST_HOLDS_MODEL`,
+// `CLAUDE_CODE_RUNNER_MODEL_BETAS`, `CLAUDE_CODE_TIMED_MODEL_HASHES`,
+// `CLAUDE_CODE_CCR_EARLY_MODEL_CATALOG`, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`.
 // `CLAUDE_CODE_SUBAGENT_NO_SMALL_MODELS` was read out of the 2.1.337 code: it is
 // live only when the CLI is ALSO launched diskless (a host-run session) or with
 // `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` set. Then every subagent that would run on

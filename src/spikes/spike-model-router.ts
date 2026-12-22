@@ -827,6 +827,43 @@ function checkCatalog(): void {
     fable0322 === 'claude-fable-5-2',
     fable0322,
   );
+  // (p4) SDK 0.3.355, the live signed-in shape (probe 2026-12-22): Fable 5.2 is
+  // listed only as `fable` → claude-fable-5-2, Opus/Sonnet 5.6 behind the aliases.
+  const LIVE_CATALOG_0355: CatalogRow[] = [
+    { value: 'default', resolvedModel: 'claude-opus-5-6' },
+    { value: 'opus', resolvedModel: 'claude-opus-5-6' },
+    { value: 'claude-opus-5-5', resolvedModel: 'claude-opus-5-5' },
+    { value: 'fable', resolvedModel: 'claude-fable-5-2' },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6' },
+    { value: 'claude-sonnet-5-5', resolvedModel: 'claude-sonnet-5-5' },
+    { value: 'haiku', resolvedModel: 'claude-haiku-5-5' },
+    { value: 'claude-fable-5-1', resolvedModel: 'claude-fable-5-1' },
+    { value: 'claude-opus-5', resolvedModel: 'claude-opus-5' },
+    { value: 'claude-fable-5', resolvedModel: 'claude-fable-5' },
+  ];
+  const with0355 = {
+    opus: pickCatalogValue('opus', LIVE_CATALOG_0355),
+    fable: pickCatalogValue('fable', LIVE_CATALOG_0355),
+    sonnet: pickCatalogValue('sonnet', LIVE_CATALOG_0355),
+  };
+  record(
+    '(p4) 0.3.355 catalog: fable picks the `fable` alias (5.2), not claude-fable-5-1; opus/sonnet stay on the 5.6 aliases',
+    with0355.fable === 'fable' && with0355.opus === 'opus' && with0355.sonnet === 'sonnet',
+    JSON.stringify(with0355),
+  );
+  const w0355 = (v: string) => contextWindowForCatalogValue('dev-claude', v, LIVE_CATALOG_0355);
+  record(
+    '(p4) 0.3.355 catalog: opus, sonnet and fable all measure 1M through their rows',
+    w0355('opus') === CLAUDE_1M_CONTEXT_WINDOW && w0355('sonnet') === CLAUDE_1M_CONTEXT_WINDOW && w0355('fable') === CLAUDE_1M_CONTEXT_WINDOW,
+    `opus=${w0355('opus')} sonnet=${w0355('sonnet')} fable=${w0355('fable')}`,
+  );
+  // A newer concrete fable row still beats an alias that resolves older.
+  const fableNewerConcrete = pickCatalogValue('fable', [
+    { value: 'fable', resolvedModel: 'claude-fable-5-2' },
+    { value: 'claude-fable-5-3', resolvedModel: 'claude-fable-5-3' },
+  ]);
+  record('(p4) a newer concrete fable row beats the alias', fableNewerConcrete === 'claude-fable-5-3', fableNewerConcrete);
+
   const emptyCatalog = pickCatalogValue('fable', []);
   record('(p) empty catalog → fable alias', emptyCatalog === 'fable', emptyCatalog);
 

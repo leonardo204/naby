@@ -101,6 +101,16 @@ export const MODEL_PRICES: readonly ModelPrice[] = [
     cachedInputPerMTok: 1,
     source: 'anthropic.com/pricing (API, standard tier)',
   },
+  // Opus 5.6 (SDK 0.3.355, 2026-12-21): the same rates as Opus 5.5 — its own
+  // row only so it never rides the `claude-opus-5` prefix (model card, 2026-12-22).
+  {
+    providerKind: 'anthropic',
+    modelPrefix: 'claude-opus-5-6',
+    inputPerMTok: 4,
+    outputPerMTok: 20,
+    cachedInputPerMTok: 0.2,
+    source: 'anthropic.com/pricing (API, standard tier)',
+  },
   // Opus 5.5 is CHEAPER than Opus 5 on every column, so it must not ride the
   // `claude-opus-5` prefix — that would overstate its cost by 25% (input/output)
   // and 150% (cache reads). Longest prefix wins, like the fable-5-1 row above.
@@ -118,6 +128,15 @@ export const MODEL_PRICES: readonly ModelPrice[] = [
     inputPerMTok: 5,
     outputPerMTok: 25,
     cachedInputPerMTok: 0.5,
+    source: 'anthropic.com/pricing (API, standard tier)',
+  },
+  // Sonnet 5.6 (SDK 0.3.355): the same rates as Sonnet 5.5.
+  {
+    providerKind: 'anthropic',
+    modelPrefix: 'claude-sonnet-5-6',
+    inputPerMTok: 2,
+    outputPerMTok: 10,
+    cachedInputPerMTok: 0.1,
     source: 'anthropic.com/pricing (API, standard tier)',
   },
   // Sonnet 5.5 reads cache at half Sonnet 5's rate. Longest prefix wins.

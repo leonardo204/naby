@@ -908,7 +908,8 @@ export type CatalogRow = { value: string; resolvedModel?: string };
 export const OPUS_1M_VALUE = 'opus[1m]';
 
 /** The plain opus alias. On SDK 0.3.283 it is the only opus alias the CATALOG
- *  lists, and it resolves to `claude-opus-5-5`, whose default window is 1M. */
+ *  lists, and it resolves to `claude-opus-5-5`, whose default window is 1M
+ *  (`claude-opus-5-6` from SDK 0.3.355, also 1M by default). */
 export const OPUS_VALUE = 'opus';
 
 /** Live fable rows are concrete ids (`claude-fable-5-1[1m]` on 0.3.259,
@@ -969,10 +970,19 @@ export function pickCatalogValue(
     // The NEWEST fable the catalog lists, not the first: SDK 0.3.322 knows both
     // Fable 5.1 and 5.2, and row order is the CLI's business. Equal versions
     // keep catalog order, so a `[1m]` row listed first still wins its tie.
+    //
+    // THE PLAIN `fable` ROW COUNTS, by the model it resolves to. A signed-in
+    // catalog (0.3.322 through 0.3.355, live probe 2026-12-22) lists Fable 5.2
+    // ONLY as `fable` → `claude-fable-5-2`, next to concrete `claude-fable-5-1`
+    // and `claude-fable-5` rows. Scanning concrete rows alone sent Fable 5.1.
     let best: { value: string; version: number[] } | undefined;
     for (const r of rows) {
-      if (typeof r?.value !== 'string' || !r.value.startsWith(FABLE_VALUE_PREFIX)) continue;
-      const version = fableVersion(r.value);
+      if (typeof r?.value !== 'string') continue;
+      let version: number[];
+      if (r.value.startsWith(FABLE_VALUE_PREFIX)) version = fableVersion(r.value);
+      else if (r.value === 'fable' && typeof r.resolvedModel === 'string' && r.resolvedModel.startsWith(FABLE_VALUE_PREFIX)) {
+        version = fableVersion(r.resolvedModel);
+      } else continue;
       if (!best || compareVersions(version, best.version) > 0) best = { value: r.value, version };
     }
     return best?.value ?? 'fable';

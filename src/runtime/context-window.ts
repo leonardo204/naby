@@ -127,6 +127,9 @@ export const ONE_M_DEFAULT_CLAUDE_MODELS: readonly string[] = [
   'claude-opus-5-5',
   'claude-sonnet-5-5',
   'claude-haiku-5-5',
+  // SDK 0.3.355 (2026-12-21 release); both model cards publish 1M as the default.
+  'claude-opus-5-6',
+  'claude-sonnet-5-6',
 ];
 
 /**
