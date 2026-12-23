@@ -1,11 +1,11 @@
 ---
 id: cross-session-messaging
 type: design
-version: 0.3.1
+version: 0.3.2
 status: implemented
 scope: 한 프로젝트에 열린 세션 탭 사이에 나비가 요청을 보내고 답을 받는 기능. 보내는 도구와 목록 도구, 받는 세션의 턴 실행과 대기, 답을 보낸 세션에 새 턴으로 돌려주는 경로, 두 탭의 표시, 반복 방지, 활동 로그를 다룬다. 참가자 위임(multi-agent-chat)과 서브에이전트 위임(subagent-delegation)은 다루지 않는다.
 related: [cross-project-context, multi-agent-chat, subagent-delegation, session-context-management, telegram-chat, naby-activity-log]
-updated: 2026-11-03
+updated: 2026-12-23
 ---
 
 # 세션 간 요청 주고받기
@@ -17,7 +17,7 @@ updated: 2026-11-03
 ## 1. 이미 있는 것
 
 - **턴 진입점 하나.** 모든 턴은 `dispatchChat`(`engines/orchestrator.ts`)을 지난다. 텔레그램·예약 작업·작업 보고도 여기로 들어온다.
-- **세션별 실행 잠금.** 실행 중인 세션에 새 턴을 넣으면 409가 난다. 큐는 없고, 호출하는 쪽이 다시 시도한다(`lib/backgroundJobReport.ts`의 제한 재시도).
+- **세션별 실행 잠금.** 실행 중인 세션에 새 턴을 넣으면 409가 난다. 큐는 없고, 호출하는 쪽이 다시 시도한다(`lib/crossSession.ts`의 제한 재시도). 백그라운드 작업 보고는 2026-12-23부터 턴이 끝날 때 보내는 대기열(`lib/owedReports.ts`)을 쓴다.
 - **탭 실시간 표시.** 탭마다 `/ws/session-stream`으로 자기 세션을 따라간다(`sessionRunHub.ts`). 서버가 세션 B에 시작한 턴은 B 탭에 그대로 보인다.
 - **두 가지 기존 틀.** 텔레그램은 턴을 시작하고 끝날 때까지 기다린 뒤 답을 꺼낸다(`lib/telegramChat.ts`, `extractRunAnswer`). 작업 보고는 일이 끝나면 소유 세션에 새 턴을 넣는다(`makeJobSink`).
 - **열린 탭 = 프로젝트 세션.** 프로젝트의 열린 탭은 `store.listSessionsByProject(cwd)`와 같다. 탭을 닫으면 세션이 지워진다.
@@ -51,7 +51,7 @@ updated: 2026-11-03
 ### 3.2 전달 경로 (셸 `lib/crossSession.ts`)
 
 1. `send` 호출 → 요청 id를 만들고 메모리 대기열(`globalThis` 고정)에 올린 뒤 즉시 반환한다. 활동 로그 `sent`.
-2. 배달 루프가 `dispatchChat(nabySpec, { sessionId: B, prompt, source: 'cross-session', crossSession: { requestId, fromSessionId: A, fromTitle, role: 'request' } })`를 부른다. 409면 작업 보고와 같은 제한 재시도를 한다.
+2. 배달 루프가 `dispatchChat(nabySpec, { sessionId: B, prompt, source: 'cross-session', crossSession: { requestId, fromSessionId: A, fromTitle, role: 'request' } })`를 부른다. 409면 제한 재시도(30초 간격 5회)를 한다.
 3. 받는 쪽 프롬프트는 구조화된 머리말과 펜스로 감싼다. 넘어온 요청·컨텍스트는 다른 세션의 모델이 쓴 글이므로 `untrusted_` 펜스 규칙(participants의 `defuseUntrusted`)을 그대로 쓴다.
 4. 텔레그램처럼 `addRunListener`·`isRunActive`로 B 턴 끝을 기다리고 `extractRunAnswer`로 답을 꺼낸다(30분 한도).
 5. `expectReply`면 A에 `dispatchChat({ sessionId: A, prompt: 답, crossSession: { requestId, fromSessionId: B, fromTitle, role: 'reply' } })`를 같은 재시도로 넣는다. 답이 너무 길면 앞부분(12k자)만 넣고 잘렸다고 적는다.
@@ -90,7 +90,7 @@ updated: 2026-11-03
 
 **셸**
 
-- `lib/crossSession.ts` — 대기열(`globalThis`), 배달(`deliverCrossSession`), 두 도구(`makeCrossSessionTools`), 설정 읽기·쓰기를 둔다. 양쪽 다리 모두 `dispatchChat(nabySpec, { source: 'cross-session', crossSession })`를 지나고, 409는 작업 보고와 같은 제한 재시도(30초 간격 5회)를 쓴다. B 턴 대기는 텔레그램처럼 `isRunActive` 폴링과 `extractRunAnswer`로 한다.
+- `lib/crossSession.ts` — 대기열(`globalThis`), 배달(`deliverCrossSession`), 두 도구(`makeCrossSessionTools`), 설정 읽기·쓰기를 둔다. 양쪽 다리 모두 `dispatchChat(nabySpec, { source: 'cross-session', crossSession })`를 지나고, 409는 제한 재시도(30초 간격 5회)를 쓴다. B 턴 대기는 텔레그램처럼 `isRunActive` 폴링과 `extractRunAnswer`로 한다.
 - `engines/naby.ts` — 나비가 자기 턴이고(채팅·텔레그램), 프로젝트가 있고, 다른 세션이 시작한 턴이 아니고, 설정이 켜져 있을 때만 두 도구를 준다. 위임 실행의 도구 목록에서 빼고, 서브에이전트 호출은 게이트에서 거절한다. 첫 단계 `runTurn`에 `crossSession`을 넘긴다. 테스트용 주입점 `crossSessionDelivery`를 더했다.
 - `participantTurn.ts` — 참가자 제외 목록에 두 도구를 더했다.
 - 실시간 표시 — `DispatchParams.crossSession`을 오케스트레이터가 `startRun`의 `_human` 이벤트에 `_crossSession`으로 싣는다. `useLiveStream`은 이 이벤트를 사용자 말풍선 대신 알림 알약으로 그린다.
@@ -111,6 +111,8 @@ updated: 2026-11-03
 - 앱을 재시작하면 진행 중이던 요청은 알림 없이 사라진다(§3.2의 1차 제약).
 
 ## 변경 이력
+
+- 0.3.2 (2026-12-23) — 제한 재시도 출처를 `crossSession.ts`로 고쳤다. 작업 보고는 이제 대기열(`owedReports.ts`)을 쓴다.
 
 - 0.3.1 (2026-11-03) — R6 역참조를 cross-project-context 0.2.0(같은 그룹도 승인)에 맞췄다.
 - 0.3.0 (2026-11-03) — R6을 cross-project-context로 넓힌다는 역참조를 달았다.
