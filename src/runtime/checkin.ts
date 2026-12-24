@@ -132,6 +132,10 @@ export const OBSERVATION_RUNTIME_TOOLS: readonly string[] = [
   // naby's own process report (process-factory-principles §4.3) — reads the
   // activity log and renders numbers; nothing changes or leaves.
   'naby_process_report',
+  // YouTube (youtube.ts): reading a video's transcript and taking stills into
+  // naby's own directory. Nothing in the project changes, nothing is sent.
+  'naby_youtube_transcript',
+  'naby_youtube_frames',
   // The rest of process-factory-principles (§5-§7). Listing guards and
   // recording criteria change nothing outside naby. Adding or removing a guard
   // is ASKED on every call (policy.ts), so it is never an unasked action.

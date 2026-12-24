@@ -42,6 +42,7 @@ import {
   type DelegationSink,
 } from './delegate.js';
 import { buildJobTools, type JobToolOptions } from './job-tools.js';
+import { buildYouTubeTools } from './youtube.js';
 import { buildProcessReportTools } from './process-report.js';
 import {
   CHECKIN_TOOL_NAME,
@@ -1266,5 +1267,14 @@ export function buildToolset(
     Object.assign(executors, report.executors);
   }
   // ---- end naby_process_report ----
+  // ---- YouTube (youtube.ts) ----
+  // Read-only, on every engine: a video's transcript in seconds, and stills
+  // from the desktop app's hidden player. Without these a YouTube link went to
+  // a browser agent that watched it frame by frame (2026-12-24 field report).
+  {
+    const yt = buildYouTubeTools();
+    toolSchemas.push(...yt.toolSchemas);
+    Object.assign(executors, yt.executors);
+  }
   return { toolSchemas, executors };
 }

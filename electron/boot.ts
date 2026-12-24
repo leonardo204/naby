@@ -10,6 +10,7 @@
 // entries differ only in what they do afterwards.
 
 import { app, BrowserWindow, powerMonitor, screen, shell } from 'electron';
+import { installVideoFrameHost } from './video-frames.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import * as net from 'node:net';
 import { homedir } from 'node:os';
@@ -406,6 +407,10 @@ export async function boot(opts: BootOptions = {}): Promise<BootResult> {
       showNotification({ kind: 'teams-message', locale: asNotifyLocale(locale), label: sanitizeLabel(label) });
     },
   };
+  // -- YouTube frame host (src/runtime/youtube.ts, naby_youtube_frames) --------
+  // A hidden player in its own session captures stills; the runtime's tool
+  // finds it on globalThis, like the Teams host above.
+  installVideoFrameHost(log);
   // -- Device sync sign-in host (plan-naby 2.2) --------------------------------
   // Its own vault file; the shell's sync service reads it from globalThis. A
   // failure here only leaves sync unavailable — never the app.

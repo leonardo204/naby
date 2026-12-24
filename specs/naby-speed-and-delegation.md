@@ -1,11 +1,12 @@
 ---
 id: naby-speed-and-delegation
 type: design
-version: 0.3.2
+version: 0.3.3
 status: active
 scope: 메시지마다 붙던 고정 지연 줄이기(MCP 연결 유지·필요할 때 연결), 참가자 답변 뒤 한 줄 마무리, 긴 위임을 백그라운드 작업으로 돌리는 방식(Claude Code의 백그라운드 에이전트를 나비에 맞춘 것)
 related:
   - subagent-delegation
+  - youtube-reading
   - multi-agent-chat
   - process-factory-principles
   - naby-activity-log
@@ -126,6 +127,8 @@ Claude Code에서는 백그라운드 에이전트가 돌면 턴이 끝나고, �
 - 하위 에이전트가 지시문의 발췌를 실제로 활용해 다시 읽는 시간이 줄었는지는 아직 측정하지 않았다.
 
 ## 변경 이력
+
+- 0.3.3 (2026-12-24) — 역참조: YouTube 영상을 브라우저 위임 없이 읽는 도구([youtube-reading](youtube-reading.md)).
 
 - 0.3.2 (2026-12-23) — 바쁜 세션에 보낼 보고를 시간 제한 재시도 대신 턴이 끝날 때 보내는 대기열로 바꿨다(§4). 여러 보고 묶기, 재시작 뒤 보내기 포함.
 

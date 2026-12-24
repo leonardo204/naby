@@ -226,6 +226,8 @@ const EXTERNAL_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   'WebFetch',
   'WebSearch',
   'fetch_url',
+  // a video's transcript (youtube.ts) — the speaker's words
+  'naby_youtube_transcript',
   // a subagent's or delegated run's output (its words, not the user's)
   'Task',
   'Agent',

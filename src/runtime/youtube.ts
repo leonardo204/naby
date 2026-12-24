@@ -1,0 +1,654 @@
+// src/runtime/youtube.ts
+//
+// READING A YOUTUBE VIDEO — naby layer, every engine.
+//
+// THE FIELD REPORT (2026-12-23/24). "Claude Desktop and Claude Code do a YouTube
+// link in seconds; naby takes forever." The log showed why: naby fetched the
+// watch page, found the caption track, and got ZERO bytes back — the web
+// client's caption URLs now need a token only a real player mints. With nothing
+// to read, it handed the video to Aside, whose browser agent played it and
+// screenshotted it frame by frame: 8 of a 16-minute turn spent watching.
+//
+// WHAT THIS IS. Two tools:
+//
+//   naby_youtube_transcript  title, channel, length, description, chapters and
+//                            the timed transcript — in seconds. The text is what
+//                            a summary needs, and it is how the fast clients do it.
+//   naby_youtube_frames      stills at chosen moments, for when the picture
+//                            matters (a slide, a demo, a figure for a document).
+//                            Captured by the desktop app from a hidden player
+//                            (electron/video-frames.ts) — no browser agent, no
+//                            judgement per frame.
+//
+// HOW THE TRANSCRIPT IS FETCHED, in order:
+//
+//   1. YouTube's player API as the iOS app calls it. Its caption URLs work
+//      without the player token (measured 2026-12-24: 160 KB of captions for a
+//      9-minute video, where the web page's URL returned nothing).
+//   2. yt-dlp, when it is installed — it tracks YouTube's changes for a living.
+//      Optional: nothing has to be installed for (1).
+//
+// Both are someone else's moving target. When both fail, the tool says so and
+// names the slower ways (frames, or Aside) rather than pretending.
+//
+// THE FILES go to `<naby home>/media/youtube/<id>/`: the full transcript (so a
+// long video can be read in parts without fetching again) and the frames. naby's
+// own directory, never the project: copying a frame into a document is the
+// model's own, gated, write.
+
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { Executor, ToolOutput, ToolSchema } from './engine.js';
+import { nabyHomeDir } from './naby-home.js';
+
+export const YOUTUBE_TRANSCRIPT_TOOL_NAME = 'naby_youtube_transcript';
+export const YOUTUBE_FRAMES_TOOL_NAME = 'naby_youtube_frames';
+
+/** Both only read the outside world into naby's own directory. */
+export const YOUTUBE_TOOL_NAMES: readonly string[] = [YOUTUBE_TRANSCRIPT_TOOL_NAME, YOUTUBE_FRAMES_TOOL_NAME];
+
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** The video id in a YouTube URL (watch, youtu.be, shorts, embed, live,
+ *  m./music.), or a bare 11-character id. Undefined for anything else. */
+export function parseYouTubeVideoId(input: string): string | undefined {
+  const s = input.trim();
+  if (VIDEO_ID.test(s)) return s;
+  let u: URL;
+  try {
+    u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+  } catch {
+    return undefined;
+  }
+  const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  let id: string | null | undefined;
+  if (host === 'youtu.be') id = u.pathname.split('/')[1];
+  else if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtube-nocookie.com') {
+    if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else {
+      const m = /^\/(?:shorts|embed|live|v)\/([^/?#]+)/.exec(u.pathname);
+      id = m?.[1];
+    }
+  }
+  return id && VIDEO_ID.test(id) ? id : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Time
+// ---------------------------------------------------------------------------
+
+/** "1:02:03" / "2:03" / "75" / 75 → seconds. Undefined when unreadable. */
+export function parseTimestamp(v: unknown): number | undefined {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : undefined;
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  const m = /^(?:(\d+):)?(\d{1,2}):(\d{2}(?:\.\d+)?)$/.exec(s);
+  if (!m) return undefined;
+  return Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
+
+/** 75 → "1:15", 3723 → "1:02:03". */
+export function formatTimestamp(seconds: number): string {
+  const t = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = t % 60;
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+// ---------------------------------------------------------------------------
+// The video's facts
+// ---------------------------------------------------------------------------
+
+export interface CaptionTrack {
+  url: string;
+  languageCode: string;
+  name: string;
+  /** Generated by speech recognition. */
+  auto: boolean;
+}
+
+export interface YouTubeVideo {
+  id: string;
+  title: string;
+  channel: string;
+  lengthSeconds: number;
+  description: string;
+  isLive: boolean;
+  tracks: CaptionTrack[];
+}
+
+export interface TranscriptLine {
+  start: number;
+  text: string;
+}
+
+export interface YouTubeDeps {
+  fetchImpl?: typeof globalThis.fetch;
+  /** Runs yt-dlp; injectable so the tests never spawn it. Absent binary → undefined. */
+  ytDlp?: (args: string[]) => Promise<string | undefined>;
+  /** Where the files go. Defaults to `<naby home>/media/youtube`. */
+  mediaDir?: () => string;
+}
+
+const IOS_CLIENT = {
+  clientName: 'IOS',
+  clientVersion: '20.10.4',
+  deviceMake: 'Apple',
+  deviceModel: 'iPhone16,2',
+  osName: 'iPhone',
+  osVersion: '18.3.2.22D82',
+};
+const IOS_UA = `com.google.ios.youtube/${IOS_CLIENT.clientVersion} (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)`;
+const FETCH_TIMEOUT_MS = 20_000;
+
+async function timedFetch(fetchImpl: typeof globalThis.fetch, url: string, init: RequestInit): Promise<Response> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    return await fetchImpl(url, { ...init, signal: ctl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Rec = Record<string, unknown>;
+const rec = (v: unknown): Rec => (v && typeof v === 'object' ? (v as Rec) : {});
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** The player response → our facts. Pure; exported for the tests. */
+export function videoFromPlayerResponse(id: string, p: unknown): YouTubeVideo | undefined {
+  const d = rec(rec(p).videoDetails);
+  if (!str(d.title)) return undefined;
+  const tracks = (rec(rec(rec(p).captions).playerCaptionsTracklistRenderer).captionTracks as unknown[] | undefined) ?? [];
+  return {
+    id,
+    title: str(d.title),
+    channel: str(d.author),
+    lengthSeconds: Number(d.lengthSeconds) || 0,
+    description: str(d.shortDescription),
+    isLive: d.isLiveContent === true,
+    tracks: tracks
+      .map((t) => rec(t))
+      .filter((t) => str(t.baseUrl))
+      .map((t) => ({
+        url: str(t.baseUrl),
+        languageCode: str(t.languageCode),
+        name: str(rec(t.name).simpleText) || str(rec((rec(t.name).runs as unknown[] | undefined)?.[0]).text) || str(t.languageCode),
+        auto: t.kind === 'asr',
+      })),
+  };
+}
+
+async function playerResponse(id: string, fetchImpl: typeof globalThis.fetch): Promise<unknown> {
+  const res = await timedFetch(fetchImpl, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'user-agent': IOS_UA,
+      'x-youtube-client-name': '5',
+      'x-youtube-client-version': IOS_CLIENT.clientVersion,
+    },
+    body: JSON.stringify({ videoId: id, context: { client: { ...IOS_CLIENT, hl: 'en', gl: 'US' } } }),
+  });
+  if (!res.ok) throw new Error(`YouTube answered HTTP ${res.status}`);
+  return res.json();
+}
+
+/** The caption track to read: one the caller asked for, else a human-made one
+ *  in Korean or English, else the speech-recognised track in the spoken
+ *  language, else the first. */
+export function pickTrack(tracks: readonly CaptionTrack[], lang?: string): CaptionTrack | undefined {
+  const want = [...(lang ? [lang.toLowerCase()] : []), 'ko', 'en'];
+  const base = (c: string) => c.toLowerCase().split('-')[0];
+  for (const w of want) {
+    const human = tracks.find((t) => !t.auto && (t.languageCode.toLowerCase() === w || base(t.languageCode) === base(w)));
+    if (human) return human;
+  }
+  if (lang) {
+    const auto = tracks.find((t) => t.auto && base(t.languageCode) === base(lang));
+    if (auto) return auto;
+  }
+  return tracks.find((t) => t.auto) ?? tracks[0];
+}
+
+/** YouTube's json3 caption format → lines with start times. Pure. */
+export function parseJson3(body: unknown): TranscriptLine[] {
+  const events = (rec(body).events as unknown[] | undefined) ?? [];
+  const out: TranscriptLine[] = [];
+  for (const ev of events) {
+    const e = rec(ev);
+    const segs = (e.segs as unknown[] | undefined) ?? [];
+    const text = segs
+      .map((s) => str(rec(s).utf8))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) continue;
+    out.push({ start: (Number(e.tStartMs) || 0) / 1000, text });
+  }
+  return out;
+}
+
+/** Lines → paragraphs of about `everySeconds`, each opened by its time. Pure. */
+export function formatTranscript(lines: readonly TranscriptLine[], everySeconds = 30): string {
+  const paras: string[] = [];
+  let cur: string[] = [];
+  let start = 0;
+  for (const l of lines) {
+    if (cur.length === 0) start = l.start;
+    else if (l.start - start >= everySeconds) {
+      paras.push(`[${formatTimestamp(start)}] ${cur.join(' ')}`);
+      cur = [];
+      start = l.start;
+    }
+    cur.push(l.text);
+  }
+  if (cur.length) paras.push(`[${formatTimestamp(start)}] ${cur.join(' ')}`);
+  return paras.join('\n');
+}
+
+/** "00:42 Title" lines in a description → chapters. Pure. */
+export function chaptersFromDescription(description: string): Array<{ start: number; title: string }> {
+  const out: Array<{ start: number; title: string }> = [];
+  for (const line of description.split('\n')) {
+    const m = /^\s*[([]?((?:\d+:)?\d{1,2}:\d{2})[)\]]?\s*[-–—·:|]?\s*(.+)$/.exec(line);
+    if (!m) continue;
+    const start = parseTimestamp(m[1]);
+    if (start === undefined) continue;
+    out.push({ start, title: m[2]!.trim() });
+  }
+  // A real chapter list starts at 0:00 and runs forward; a stray time in prose
+  // is not one.
+  if (out.length < 2 || out[0]!.start !== 0) return [];
+  return out.every((c, i) => i === 0 || c.start > out[i - 1]!.start) ? out : [];
+}
+
+// ---------------------------------------------------------------------------
+// yt-dlp (optional)
+// ---------------------------------------------------------------------------
+
+/** Where yt-dlp may be on a machine whose GUI app PATH is short (macOS apps do
+ *  not inherit the shell's PATH). */
+function ytDlpCandidates(): string[] {
+  const names = process.platform === 'win32' ? ['yt-dlp.exe'] : ['yt-dlp'];
+  const dirs = [
+    ...(process.env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    join(homedir(), '.local', 'bin'),
+  ].filter(Boolean);
+  return dirs.flatMap((d) => names.map((n) => join(d, n)));
+}
+
+async function defaultYtDlp(args: string[]): Promise<string | undefined> {
+  const bin = ytDlpCandidates().find((p) => existsSync(p));
+  if (!bin) return undefined;
+  return new Promise((resolve) => {
+    execFile(bin, args, { timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+      resolve(err ? undefined : stdout);
+    });
+  });
+}
+
+/** yt-dlp's video JSON (`-J`), reduced to our facts plus the json3 caption URLs. */
+export function videoFromYtDlp(id: string, json: unknown): YouTubeVideo | undefined {
+  const j = rec(json);
+  if (!str(j.title)) return undefined;
+  const tracks: CaptionTrack[] = [];
+  const add = (group: unknown, auto: boolean) => {
+    for (const [code, list] of Object.entries(rec(group))) {
+      if (auto && code.includes('-') && !code.endsWith('-orig')) continue; // machine translations
+      const json3 = ((list as unknown[]) ?? []).map(rec).find((f) => f.ext === 'json3');
+      if (json3 && str(json3.url)) {
+        tracks.push({ url: str(json3.url), languageCode: code.replace(/-orig$/, ''), name: str(json3.name) || code, auto });
+      }
+    }
+  };
+  add(j.subtitles, false);
+  add(j.automatic_captions, true);
+  return {
+    id,
+    title: str(j.title),
+    channel: str(j.channel) || str(j.uploader),
+    lengthSeconds: Number(j.duration) || 0,
+    description: str(j.description),
+    isLive: j.is_live === true,
+    // The spoken-language auto track first ("-orig"), as YouTube lists it.
+    tracks,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Fetching
+// ---------------------------------------------------------------------------
+
+export function youtubeMediaDir(deps: YouTubeDeps = {}): string {
+  return (deps.mediaDir ?? (() => join(nabyHomeDir(), 'media', 'youtube')))();
+}
+
+export interface FetchedTranscript {
+  video: YouTubeVideo;
+  track?: CaptionTrack;
+  lines: TranscriptLine[];
+  via: 'player' | 'yt-dlp';
+  /** Why the faster way(s) did not work, for the result. */
+  notes: string[];
+}
+
+async function readTrack(fetchImpl: typeof globalThis.fetch, track: CaptionTrack, ua: string): Promise<TranscriptLine[]> {
+  const url = `${track.url.replace(/&fmt=[^&]*/g, '')}&fmt=json3`;
+  const res = await timedFetch(fetchImpl, url, { headers: { 'user-agent': ua } });
+  const text = await res.text();
+  if (!res.ok || !text.trim()) return [];
+  try {
+    return parseJson3(JSON.parse(text));
+  } catch {
+    return [];
+  }
+}
+
+/** Facts and transcript, by the fastest way that works. Never throws. */
+export async function fetchYouTubeTranscript(
+  id: string,
+  opts: { lang?: string } = {},
+  deps: YouTubeDeps = {},
+): Promise<FetchedTranscript | { error: string; video?: YouTubeVideo }> {
+  const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
+  const notes: string[] = [];
+  let video: YouTubeVideo | undefined;
+
+  // 1. The player API, as the iOS app.
+  try {
+    const p = await playerResponse(id, fetchImpl);
+    const status = str(rec(rec(p).playabilityStatus).status);
+    video = videoFromPlayerResponse(id, p);
+    if (!video) notes.push(`the player API gave no video details${status ? ` (${status})` : ''}`);
+    else {
+      const track = pickTrack(video.tracks, opts.lang);
+      if (!track) notes.push('the video has no captions');
+      else {
+        const lines = await readTrack(fetchImpl, track, IOS_UA);
+        if (lines.length) return { video, track, lines, via: 'player', notes };
+        notes.push('the caption file came back empty');
+      }
+    }
+  } catch (e) {
+    notes.push(`the player API failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  // 2. yt-dlp, when installed.
+  const run = deps.ytDlp ?? defaultYtDlp;
+  const out = await run(['-J', '--skip-download', '--no-warnings', `https://www.youtube.com/watch?v=${id}`]);
+  if (out === undefined) notes.push('yt-dlp is not installed or failed');
+  else {
+    try {
+      const v = videoFromYtDlp(id, JSON.parse(out));
+      if (v) {
+        video = video ?? v;
+        const track = pickTrack(v.tracks, opts.lang);
+        if (track) {
+          const lines = await readTrack(fetchImpl, track, 'Mozilla/5.0');
+          if (lines.length) return { video: { ...v, ...(video ? { description: video.description || v.description } : {}) }, track, lines, via: 'yt-dlp', notes };
+          notes.push('yt-dlp found captions but they came back empty');
+        } else notes.push('yt-dlp found no captions');
+      }
+    } catch {
+      notes.push('yt-dlp printed something unreadable');
+    }
+  }
+  if (video && video.tracks.length === 0) return { error: 'This video has no captions.', video };
+  return { error: `Could not read the captions: ${notes.join('; ')}.`, ...(video ? { video } : {}) };
+}
+
+// ---------------------------------------------------------------------------
+// naby_youtube_transcript
+// ---------------------------------------------------------------------------
+
+const TRANSCRIPT_DEFAULT_CHARS = 60_000;
+const TRANSCRIPT_MAX_CHARS = 150_000;
+const DESCRIPTION_MAX_CHARS = 4_000;
+
+export const youtubeTranscriptSchema: ToolSchema = {
+  name: YOUTUBE_TRANSCRIPT_TOOL_NAME,
+  description:
+    'Read a YouTube video in seconds: title, channel, length, description, chapters and the full timed transcript. ' +
+    'Use this FIRST whenever the user gives a YouTube link or asks about a video — to summarize it, quote it, fact-check it or write it up. ' +
+    'Do not open the video in a browser or hand it to Aside to watch: that plays it frame by frame and takes many minutes. ' +
+    `When the picture matters (a slide, a demo, a figure for a document, on-screen text), take stills of the moments you need with ${YOUTUBE_FRAMES_TOOL_NAME}. ` +
+    'A long transcript can be read in parts with from/to.',
+  parameters: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'The YouTube URL (watch, youtu.be, shorts, live) or the 11-character video id.' },
+      lang: { type: 'string', description: 'Preferred caption language code, e.g. "ko" or "en". Default: Korean or English if a person made them, else the spoken language.' },
+      from: { type: 'string', description: 'Read from this time ("12:30" or seconds). Default: the start.' },
+      to: { type: 'string', description: 'Read up to this time. Default: the end.' },
+      maxChars: { type: 'number', description: `Most transcript characters to return (default ${TRANSCRIPT_DEFAULT_CHARS}, at most ${TRANSCRIPT_MAX_CHARS}).` },
+    },
+    required: ['url'],
+  },
+  // Kept in the prompt on engines that defer tools: deferred, the model sees a
+  // YouTube link, finds only the browser tools and starts the slow way before it
+  // ever searches for this one — the exact failure in the field report.
+  alwaysLoad: true,
+};
+
+function videoHeader(video: YouTubeVideo): string[] {
+  return [
+    `# ${video.title}`,
+    '',
+    `- channel: ${video.channel || '(unknown)'}`,
+    `- length: ${video.lengthSeconds ? formatTimestamp(video.lengthSeconds) : '(unknown)'}${video.isLive ? ' (live)' : ''}`,
+    `- url: https://www.youtube.com/watch?v=${video.id}`,
+  ];
+}
+
+export function makeYouTubeTranscript(deps: YouTubeDeps = {}): Executor {
+  return async (input): Promise<ToolOutput> => {
+    const r = rec(input);
+    const id = parseYouTubeVideoId(str(r.url) || str(r.id));
+    if (!id) return { content: `"${str(r.url)}" is not a YouTube video URL.`, isError: true };
+    const lang = str(r.lang) || undefined;
+    const got = await fetchYouTubeTranscript(id, lang ? { lang } : {}, deps);
+    if ('error' in got) {
+      const lines = got.video ? [...videoHeader(got.video), '', ...descriptionBlock(got.video)] : [];
+      return {
+        content: [
+          ...lines,
+          '',
+          got.error,
+          `If the picture is enough, take stills with ${YOUTUBE_FRAMES_TOOL_NAME}; reading the spoken words from the screen is the slow way (Aside), use it only if the user needs them.`,
+        ].join('\n').trim(),
+        isError: true,
+      };
+    }
+    const { video, track, lines, via, notes } = got;
+    const full = formatTranscript(lines);
+    let saved = '';
+    try {
+      const dir = join(youtubeMediaDir(deps), id);
+      mkdirSync(dir, { recursive: true });
+      saved = join(dir, `transcript.${track?.languageCode || 'xx'}.txt`);
+      writeFileSync(saved, `${videoHeader(video).join('\n')}\n\n${full}\n`);
+    } catch {
+      saved = '';
+    }
+    const from = parseTimestamp(r.from) ?? 0;
+    const to = parseTimestamp(r.to) ?? Number.POSITIVE_INFINITY;
+    const ranged = from > 0 || Number.isFinite(to);
+    const window = ranged ? formatTranscript(lines.filter((l) => l.start >= from && l.start <= to)) : full;
+    const maxChars = Math.min(
+      typeof r.maxChars === 'number' && r.maxChars > 0 ? r.maxChars : TRANSCRIPT_DEFAULT_CHARS,
+      TRANSCRIPT_MAX_CHARS,
+    );
+    let body = window;
+    let tail = '';
+    if (window.length > maxChars) {
+      body = window.slice(0, maxChars);
+      const cut = body.lastIndexOf('\n[');
+      if (cut > 0) body = body.slice(0, cut);
+      const nextAt = /\n\[([\d:]+)\]/.exec(window.slice(body.length))?.[1];
+      tail = `\n\n…the transcript continues${nextAt ? ` — read on with from="${nextAt}"` : ''}.`;
+    }
+    const others = video.tracks.filter((t) => t !== track).map((t) => `${t.languageCode}${t.auto ? ' (auto)' : ''}`);
+    const chapters = chaptersFromDescription(video.description);
+    return {
+      content: [
+        ...videoHeader(video),
+        `- captions: ${track ? `${track.languageCode}${track.auto ? ', generated by speech recognition' : ', made by a person'}` : '(none)'}${others.length ? ` · also: ${others.join(', ')}` : ''}`,
+        ...(saved ? [`- the whole transcript is saved at ${saved}`] : []),
+        ...(via === 'yt-dlp' && notes.length ? [`- read with yt-dlp (${notes.join('; ')})`] : []),
+        '',
+        ...descriptionBlock(video),
+        ...(chapters.length ? ['## Chapters', '', ...chapters.map((c) => `- ${formatTimestamp(c.start)} ${c.title}`), ''] : []),
+        `## Transcript${ranged ? ` (${formatTimestamp(from)}–${Number.isFinite(to) ? formatTimestamp(to) : 'end'})` : ''}`,
+        '',
+        body + tail,
+      ].join('\n'),
+      data: { videoId: id, via, track: track?.languageCode, auto: track?.auto, chars: body.length, lines: lines.length },
+    };
+  };
+}
+
+function descriptionBlock(video: YouTubeVideo): string[] {
+  if (!video.description.trim()) return [];
+  const d = video.description.trim();
+  return ['## Description', '', d.length > DESCRIPTION_MAX_CHARS ? `${d.slice(0, DESCRIPTION_MAX_CHARS)}…` : d, ''];
+}
+
+// ---------------------------------------------------------------------------
+// naby_youtube_frames
+// ---------------------------------------------------------------------------
+
+/**
+ * What the desktop app offers: a hidden player that seeks and captures.
+ * Installed on globalThis by electron/boot.ts (`__nabyVideoFrameHost`), the same
+ * way the Teams and sync hosts are; absent outside the desktop app.
+ */
+export interface VideoFrameHost {
+  captureYouTubeFrames(input: { videoId: string; times: number[]; outDir: string }): Promise<{
+    frames: Array<{ time: number; path: string; width: number; height: number }>;
+    failed: Array<{ time: number; error: string }>;
+    duration?: number;
+  }>;
+}
+
+export function getVideoFrameHost(): VideoFrameHost | undefined {
+  const h = (globalThis as { __nabyVideoFrameHost?: VideoFrameHost }).__nabyVideoFrameHost;
+  return h && typeof h.captureYouTubeFrames === 'function' ? h : undefined;
+}
+
+export const FRAMES_MAX = 20;
+
+export const youtubeFramesSchema: ToolSchema = {
+  name: YOUTUBE_FRAMES_TOOL_NAME,
+  description:
+    'Take still frames from a YouTube video at chosen moments, saved as JPG files (up to 1080p) you can open with your file-reading tool. ' +
+    `Use it when the picture matters: a slide or diagram, a demo, on-screen text, a figure for a document. Pick the moments from the transcript (${YOUTUBE_TRANSCRIPT_TOOL_NAME}) ` +
+    `rather than sampling blindly; or give count for evenly spaced frames. At most ${FRAMES_MAX} per call; about a second each. ` +
+    'Runs in the naby desktop app; it does not need a browser agent.',
+  parameters: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'The YouTube URL or video id.' },
+      times: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Moments to capture, as "m:ss", "h:mm:ss" or seconds.',
+      },
+      count: { type: 'number', description: `Instead of times: this many frames spread evenly over the video (1..${FRAMES_MAX}).` },
+    },
+    required: ['url'],
+  },
+};
+
+/** Evenly spaced moments that skip the very first and last seconds. Pure. */
+export function evenlySpacedTimes(lengthSeconds: number, count: number): number[] {
+  const n = Math.max(1, Math.min(FRAMES_MAX, Math.floor(count)));
+  const len = Math.max(1, lengthSeconds);
+  return Array.from({ length: n }, (_, i) => Math.round(((i + 0.5) * len) / n));
+}
+
+export function makeYouTubeFrames(deps: YouTubeDeps & { host?: () => VideoFrameHost | undefined } = {}): Executor {
+  return async (input): Promise<ToolOutput> => {
+    const r = rec(input);
+    const id = parseYouTubeVideoId(str(r.url) || str(r.id));
+    if (!id) return { content: `"${str(r.url)}" is not a YouTube video URL.`, isError: true };
+    const host = (deps.host ?? getVideoFrameHost)();
+    if (!host) {
+      return {
+        content:
+          'Frames can only be taken in the naby desktop app, and this server is not running inside it. ' +
+          'Work from the transcript, or ask the user for the moments they care about.',
+        isError: true,
+      };
+    }
+    const rawTimes = Array.isArray(r.times) ? r.times : typeof r.times === 'string' ? String(r.times).split(/[,\s]+/) : [];
+    let times = rawTimes.map(parseTimestamp).filter((t): t is number => t !== undefined);
+    const bad = rawTimes.length - times.length;
+    if (times.length === 0) {
+      const count = typeof r.count === 'number' ? r.count : 0;
+      if (count <= 0) return { content: 'Give times (e.g. ["0:42", "3:10"]) or a count.', isError: true };
+      let length = 0;
+      try {
+        const v = videoFromPlayerResponse(id, await playerResponse(id, deps.fetchImpl ?? globalThis.fetch));
+        length = v?.lengthSeconds ?? 0;
+      } catch {
+        /* the host learns the length itself; fall through */
+      }
+      if (!length) return { content: 'Could not learn the video length for count; give explicit times instead.', isError: true };
+      times = evenlySpacedTimes(length, count);
+    }
+    times = [...new Set(times.map((t) => Math.round(t * 10) / 10))].sort((a, b) => a - b);
+    const dropped = times.length > FRAMES_MAX ? times.length - FRAMES_MAX : 0;
+    times = times.slice(0, FRAMES_MAX);
+    const outDir = join(youtubeMediaDir(deps), id, 'frames');
+    try {
+      mkdirSync(outDir, { recursive: true });
+    } catch (e) {
+      return { content: `Could not create ${outDir}: ${e instanceof Error ? e.message : String(e)}`, isError: true };
+    }
+    let res: Awaited<ReturnType<VideoFrameHost['captureYouTubeFrames']>>;
+    try {
+      res = await host.captureYouTubeFrames({ videoId: id, times, outDir });
+    } catch (e) {
+      return {
+        content: `The frame capture failed: ${e instanceof Error ? e.message : String(e)}. Work from the transcript instead.`,
+        isError: true,
+      };
+    }
+    const lines = [
+      `Frames from https://www.youtube.com/watch?v=${id}${res.duration ? ` (length ${formatTimestamp(res.duration)})` : ''}:`,
+      ...res.frames.map((f) => `- ${formatTimestamp(f.time)} → ${f.path} (${f.width}×${f.height})`),
+      ...res.failed.map((f) => `- ${formatTimestamp(f.time)}: not captured — ${f.error}`),
+      ...(bad ? [`(${bad} time(s) could not be read and were skipped)`] : []),
+      ...(dropped ? [`(${dropped} more than ${FRAMES_MAX} were not taken)`] : []),
+      '',
+      'Open a frame with your file-reading tool to look at it. To put one in a document, copy it from there.',
+    ];
+    return {
+      content: lines.join('\n'),
+      isError: res.frames.length === 0,
+      data: { videoId: id, frames: res.frames, failed: res.failed },
+    };
+  };
+}
+
+/** Both tools, as schemas plus executors. */
+export function buildYouTubeTools(deps: YouTubeDeps & { host?: () => VideoFrameHost | undefined } = {}): {
+  toolSchemas: ToolSchema[];
+  executors: Record<string, Executor>;
+} {
+  return {
+    toolSchemas: [youtubeTranscriptSchema, youtubeFramesSchema],
+    executors: {
+      [YOUTUBE_TRANSCRIPT_TOOL_NAME]: makeYouTubeTranscript(deps),
+      [YOUTUBE_FRAMES_TOOL_NAME]: makeYouTubeFrames(deps),
+    },
+  };
+}

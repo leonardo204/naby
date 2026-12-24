@@ -254,6 +254,17 @@ export {
   type JobToolOptions,
 } from './runtime/job-tools.js';
 
+// READING A YOUTUBE VIDEO (youtube.ts): the transcript tool, the frames tool,
+// and the host interface the desktop app installs for the frames.
+export {
+  buildYouTubeTools,
+  parseYouTubeVideoId,
+  YOUTUBE_TRANSCRIPT_TOOL_NAME,
+  YOUTUBE_FRAMES_TOOL_NAME,
+  YOUTUBE_TOOL_NAMES,
+  type VideoFrameHost,
+} from './runtime/youtube.js';
+
 // SESSIONS ASKING EACH OTHER (specs/cross-session-messaging.md). Pure: the two
 // tool schemas, the input parser and the request / reply / failure prompts. The
 // shell's `lib/crossSession.ts` owns the delivery.
