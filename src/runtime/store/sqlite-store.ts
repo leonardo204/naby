@@ -2334,6 +2334,25 @@ export class SqliteStore implements Store, SyncStore {
     return Number(row?.n ?? 0);
   }
 
+  getLastAssistantText(sessionId: string): string | undefined {
+    this.assertOpen();
+    // A turn ends with its answer, but tool-call rows (empty content) sit just
+    // before it; a few rows back is always enough to find text.
+    const rows = this.db
+      .prepare("SELECT payload FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 20")
+      .all(sessionId) as { payload: string }[];
+    for (const r of rows) {
+      try {
+        const msg = JSON.parse(r.payload) as RuntimeMessage;
+        const text = 'content' in msg && typeof msg.content === 'string' ? msg.content.trim() : '';
+        if (text) return text;
+      } catch {
+        /* a row that does not parse names nothing */
+      }
+    }
+    return undefined;
+  }
+
   getUserMessages(sessionId: string): RuntimeMessage[] {
     this.assertOpen();
     // `role` sits before `payload` in the row, so the big payloads of the

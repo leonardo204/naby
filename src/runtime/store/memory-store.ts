@@ -395,6 +395,17 @@ export class MemoryStore implements Store {
     return this.state(sessionId).messages.filter((m) => m.role === 'user');
   }
 
+  getLastAssistantText(sessionId: string): string | undefined {
+    const messages = this.state(sessionId).messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m?.role !== 'assistant') continue;
+      const text = typeof m.content === 'string' ? m.content.trim() : '';
+      if (text) return text;
+    }
+    return undefined;
+  }
+
   stampTurnEnd(sessionId: string, turn: TurnStats): boolean {
     const messages = this.state(sessionId).messages;
     for (let i = messages.length - 1; i >= 0; i--) {

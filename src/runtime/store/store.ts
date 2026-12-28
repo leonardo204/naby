@@ -1739,6 +1739,11 @@ export interface Store {
   /** How many messages the session holds, without reading any of them. */
   countMessages(sessionId: string): number;
 
+  /** The text of the session's last assistant message that has any, or
+   *  undefined. Reads from the end and stops at the first one, so the desktop
+   *  banner can name what a finished run did without loading the transcript. */
+  getLastAssistantText(sessionId: string): string | undefined;
+
   /**
    * Record how the just-finished turn went, on the LAST assistant row of the
    * session.

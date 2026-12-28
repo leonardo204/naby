@@ -58,26 +58,26 @@ const COPY: Record<
   Record<NotifyLocale, { title: string; body: (label: string, count: number) => string }>
 > = {
   'session-done': {
+    // 2026-12-28: "naby / <project> / what it did". The project is the
+    // subtitle (bannerLayout), the label is the first sentence of the run's
+    // reply, so the body is the news itself rather than "Finished: <the
+    // session's first message>".
     en: {
-      title: 'naby has an update',
+      title: 'naby',
       body: (label, count) => {
         if (count > 1) {
-          return label
-            ? `${count} conversations finished — latest: ${label}`
-            : `${count} conversations finished while you were away.`;
+          return label ? `${count} finished — latest: ${label}` : `${count} conversations finished while you were away.`;
         }
-        return label ? `Finished: ${label}` : 'A conversation finished while you were away.';
+        return label || 'A conversation finished while you were away.';
       },
     },
     ko: {
-      title: '나비가 알려드릴 게 있어요',
+      title: '나비 알림',
       body: (label, count) => {
         if (count > 1) {
-          return label
-            ? `대화 ${count}개가 끝났어요 — 마지막: ${label}`
-            : `자리를 비운 사이에 대화 ${count}개가 끝났어요.`;
+          return label ? `작업 ${count}개가 끝났어요 — 마지막: ${label}` : `자리를 비운 사이에 작업 ${count}개가 끝났어요.`;
         }
-        return label ? `작업이 끝났어요: ${label}` : '자리를 비운 사이에 작업이 끝났어요.';
+        return label || '자리를 비운 사이에 작업이 끝났어요.';
       },
     },
   },
@@ -226,6 +226,25 @@ export function notificationCopy(
 ): { title: string; body: string } {
   const entry = COPY[kind][locale];
   return { title: entry.title, body: entry.body(label, asNotifyCount(count)) };
+}
+
+/**
+ * Where the project goes on the banner (2026-12-28: banners are per project).
+ *
+ * macOS has a subtitle line, so the banner reads title / project / body —
+ * "나비 알림 / job-manager / 담당 선정 기능을 배포했습니다." Windows and Linux
+ * have none; there the project is the body's first line, written by us (the
+ * label itself can never carry a newline: `sanitizeLabel`). No project — a
+ * conversation outside any folder — leaves the banner as it was. Pure.
+ */
+export function bannerLayout(
+  copy: { title: string; body: string },
+  project: string,
+  platform: string,
+): { title: string; subtitle?: string; body: string } {
+  if (!project) return copy;
+  if (platform === 'darwin') return { title: copy.title, subtitle: project, body: copy.body };
+  return { title: copy.title, body: `${project}\n${copy.body}` };
 }
 
 // ---------------------------------------------------------------------------

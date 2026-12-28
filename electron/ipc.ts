@@ -846,7 +846,7 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
   handle('notify:open-system-settings', async () => ok({ opened: await openSystemNotificationSettings() }));
 
   handle('notify:show', (payload) => {
-    const { kind, locale, label } = asObject(payload);
+    const { kind, locale, label, project } = asObject(payload);
     // The enum is the whole guard on what may be SAID. An unknown kind is a
     // refusal, not a fallback: falling back would let a caller reach the
     // catalogue by guessing.
@@ -869,6 +869,9 @@ export function registerIpcHandlers(deps: IpcDeps): () => void {
       // second line (or a bidi override) into a banner drawn by the OS with our
       // name on it.
       label: sanitizeLabel(label),
+      // The project name groups banners (one per project) and is shown as the
+      // subtitle. Page-supplied too, so it gets the same sanitizer.
+      project: sanitizeLabel(project),
     });
     // `shown` now means ACCEPTED: the platform has notifications and this run was
     // counted. The draw itself is debounced by a few hundred milliseconds so a

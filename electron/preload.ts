@@ -398,21 +398,23 @@ const notifications = {
    *
    *  Resolves `{shown}` — false when the OS refused (notifications off, no
    *  daemon, permission denied), never a rejection. */
-  sessionDone: (input: { locale?: 'en' | 'ko'; label?: string }): Promise<Result<{ shown: boolean }>> =>
+  sessionDone: (input: { locale?: 'en' | 'ko'; label?: string; project?: string }): Promise<Result<{ shown: boolean }>> =>
     ipcRenderer.invoke('notify:show', {
       kind: 'session-done',
       locale: input.locale ?? 'en',
       label: input.label ?? '',
+      project: input.project ?? '',
     }),
   /** Report ONE turn that is paused on the user (a tool approval or a check-in
    *  question). Same shape and same rules as `sessionDone`, but its own banner:
    *  a run finishing must never overwrite the only notice that something is
    *  blocked waiting for an answer. */
-  needsYou: (input: { locale?: 'en' | 'ko'; label?: string }): Promise<Result<{ shown: boolean }>> =>
+  needsYou: (input: { locale?: 'en' | 'ko'; label?: string; project?: string }): Promise<Result<{ shown: boolean }>> =>
     ipcRenderer.invoke('notify:show', {
       kind: 'needs-you',
       locale: input.locale ?? 'en',
       label: input.label ?? '',
+      project: input.project ?? '',
     }),
   /** Settings › General › System notifications. `permission` is what the OS did
    *  with the last banner ('allowed' | 'blocked'), 'unknown' before any, and

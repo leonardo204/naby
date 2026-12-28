@@ -88,10 +88,12 @@
 // which deliberately do not.
 
 import { app, BrowserWindow, Notification } from 'electron';
+import { createHash } from 'node:crypto';
 import { readNotifyPrefs, recordNotifyOutcome } from './notification-settings.js';
 import {
   NO_RUNS_FINISHED,
   addRunFinished,
+  bannerLayout,
   hasRunsToReport,
   notificationCopy,
   type NotifyKind,
@@ -148,25 +150,47 @@ const BANNER_ID: Record<NotifyKind, string> = {
  */
 const COALESCE_MS = 400;
 
-/** Everything one kind's banner needs: the tally it stands for, the live
- *  instance (retained so it can be revoked), the pending debounce, and the
- *  language the pending flush will draw in. */
+/** Everything one banner needs: the tally it stands for, the live instance
+ *  (retained so it can be revoked), the pending debounce, and the language the
+ *  pending flush will draw in. */
 interface BannerSlot {
+  kind: NotifyKind;
+  /** The project this banner is about ('' = a conversation with no project). */
+  project: string;
   live: Notification | undefined;
   runs: RunsFinishedState;
   flushTimer: ReturnType<typeof setTimeout> | undefined;
   locale: NotifyLocale;
 }
 
-function emptySlot(): BannerSlot {
-  return { live: undefined, runs: NO_RUNS_FINISHED, flushTimer: undefined, locale: 'en' };
+/**
+ * ONE BANNER PER KIND PER PROJECT (2026-12-28: "알림이 세션별로 나오는데,
+ * 프로젝트를 중심으로 알리도록"). Runs finishing in job-manager replace each
+ * other's banner and count up; a run in another project gets its own banner,
+ * because "which project needs me" is what the user decides on. The OS id
+ * carries the project (hashed, so any folder name is a safe identifier), which
+ * keeps replacement working across restarts exactly as before.
+ */
+const slots = new Map<string, BannerSlot>();
+
+function slotKey(kind: NotifyKind, project: string): string {
+  return `${kind}\u0000${project}`;
 }
 
-const slots: Record<NotifyKind, BannerSlot> = {
-  'session-done': emptySlot(),
-  'needs-you': emptySlot(),
-  'teams-message': emptySlot(),
-};
+function slotFor(kind: NotifyKind, project: string): BannerSlot {
+  const key = slotKey(kind, project);
+  let slot = slots.get(key);
+  if (!slot) {
+    slot = { kind, project, live: undefined, runs: NO_RUNS_FINISHED, flushTimer: undefined, locale: 'en' };
+    slots.set(key, slot);
+  }
+  return slot;
+}
+
+function bannerId(kind: NotifyKind, project: string): string {
+  if (!project) return BANNER_ID[kind];
+  return `${BANNER_ID[kind]}.${createHash('sha1').update(project).digest('hex').slice(0, 12)}`;
+}
 
 /** Bring the window the banner is about to the front. The banner says something
  *  finished; the thing that says WHAT is the window. */
@@ -209,14 +233,21 @@ function closeLive(slot: BannerSlot): void {
  * it: the next event has to be able to say "3", and only the user seeing it
  * (`clearRunsFinished`) sets it back to zero.
  */
-function flush(kind: NotifyKind): void {
-  const slot = slots[kind];
+function flush(slot: BannerSlot): void {
+  const kind = slot.kind;
   slot.flushTimer = undefined;
   if (!hasRunsToReport(slot.runs)) return;
   try {
-    const { title, body } = notificationCopy(kind, slot.locale, slot.runs.label, slot.runs.count);
+    const copy = notificationCopy(kind, slot.locale, slot.runs.label, slot.runs.count);
+    const { title, subtitle, body } = bannerLayout(copy, slot.project, process.platform);
     closeLive(slot);
-    const notification = new Notification({ id: BANNER_ID[kind], title, body, silent: false });
+    const notification = new Notification({
+      id: bannerId(kind, slot.project),
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      body,
+      silent: false,
+    });
     // Clicking is the strongest possible evidence that the user saw it, so it
     // both acts and resets. Resetting HERE as well as on window focus is not
     // redundant: `focusMainWindow` may find no window at all (macOS keeps the app
@@ -268,18 +299,19 @@ export function showNotification(input: {
   kind: NotifyKind;
   locale: NotifyLocale;
   label: string;
+  /** Already sanitized, like the label. '' = no project. */
+  project?: string;
 }): boolean {
   try {
     if (!Notification.isSupported()) return false;
     // The user's switch in Settings › General › System notifications. Off means
     // no banner of any kind; the sidebar badges still carry the news.
     if (!readNotifyPrefs().enabled) return false;
-    const slot = slots[input.kind];
+    const slot = slotFor(input.kind, input.project ?? '');
     slot.locale = input.locale;
     slot.runs = addRunFinished(slot.runs, input.label);
     if (slot.flushTimer === undefined) {
-      const kind = input.kind;
-      slot.flushTimer = setTimeout(() => flush(kind), COALESCE_MS);
+      slot.flushTimer = setTimeout(() => flush(slot), COALESCE_MS);
       // A pending banner must never be the reason the app is still running.
       slot.flushTimer.unref?.();
     }
@@ -309,7 +341,7 @@ export function showNotification(input: {
  * away-from-the-desk case that produced the report.
  */
 export function clearRunsFinished(): void {
-  for (const slot of Object.values(slots)) {
+  for (const slot of slots.values()) {
     if (slot.flushTimer !== undefined) {
       clearTimeout(slot.flushTimer);
       slot.flushTimer = undefined;

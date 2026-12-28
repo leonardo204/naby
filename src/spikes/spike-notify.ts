@@ -40,6 +40,7 @@ import {
   hasRunsToReport,
   isNotifyKind,
   notificationCopy,
+  bannerLayout,
   parseNotifyPrefs,
   sanitizeLabel,
   systemNotifySettingsUrl,
@@ -76,7 +77,7 @@ const en = notificationCopy('session-done', 'en', 'Deploy prod', 1);
 const ko = notificationCopy('session-done', 'ko', '프로덕션 배포', 1);
 record(
   '(a2) the TITLE is fixed copy — a caller can never change what the banner is called',
-  en.title === 'naby has an update' && ko.title === '나비가 알려드릴 게 있어요',
+  en.title === 'naby' && ko.title === '나비 알림',
   `en="${en.title}" ko="${ko.title}"`,
 );
 record(
@@ -147,7 +148,8 @@ record(
 
 record(
   '(d1) one finished run reads like one finished run, in both languages',
-  notificationCopy('session-done', 'en', 'Deploy prod', 1).body === 'Finished: Deploy prod' &&
+  notificationCopy('session-done', 'en', 'Deploy prod', 1).body === 'Deploy prod' &&
+    notificationCopy('session-done', 'ko', '프로덕션 배포', 1).body === '프로덕션 배포' &&
     !/\b1\b/.test(notificationCopy('session-done', 'en', 'Deploy prod', 1).body) &&
     !/\b1\b/.test(notificationCopy('session-done', 'ko', '프로덕션 배포', 1).body),
   `en="${notificationCopy('session-done', 'en', 'Deploy prod', 1).body}" ko="${
@@ -273,16 +275,18 @@ record(
   )} < show@${flushSrc.indexOf('notification.show()')}`,
 );
 record(
-  '(e4) every banner is posted under one fixed id PER KIND, so the OS replaces instead of stacking',
+  '(e4) every banner is posted under one fixed id PER KIND PER PROJECT, so the OS replaces instead of stacking',
   /'session-done':\s*'naby\.runs-finished'/.test(notificationsSrc) &&
     /'needs-you':\s*'naby\.needs-you'/.test(notificationsSrc) &&
-    /new Notification\(\{\s*id:\s*BANNER_ID\[kind\]/.test(notificationsSrc),
-  'macOS UNNotificationRequest.identifier / Windows toast Tag',
+    /id:\s*bannerId\(kind,\s*slot\.project\)/.test(notificationsSrc) &&
+    /createHash\('sha1'\)\.update\(project\)/.test(notificationsSrc),
+  'macOS UNNotificationRequest.identifier / Windows toast Tag, with the project hashed in',
 );
 record(
-  '(e5) the same code runs on macOS and Windows — nothing branches on the platform',
-  !notificationsSrc.includes('process.platform'),
-  'no platform branch in notifications.ts',
+  '(e5) the only platform difference is the pure layout (subtitle on macOS, first body line elsewhere)',
+  !/if\s*\(\s*process\.platform/.test(notificationsSrc) &&
+    /bannerLayout\(copy,\s*slot\.project,\s*process\.platform\)/.test(notificationsSrc),
+  'notifications.ts hands process.platform to bannerLayout and branches nowhere itself',
 );
 record(
   '(e6) the count resets on window focus and on click, and NOT on dismissal',
@@ -294,10 +298,30 @@ record(
 record(
   '(e7) the draw is debounced, so a burst is one banner rather than one redraw per run',
   /COALESCE_MS\s*=\s*\d+/.test(notificationsSrc) &&
-    /setTimeout\(\(\) => flush\(kind\), COALESCE_MS\)/.test(notificationsSrc) &&
+    /setTimeout\(\(\) => flush\(slot\), COALESCE_MS\)/.test(notificationsSrc) &&
     /slot\.flushTimer\.unref\?\.\(\)/.test(notificationsSrc),
   `${notificationsSrc.match(/COALESCE_MS\s*=\s*(\d+)/)?.[1] ?? '?'}ms, unref'd so it never holds the app open`,
 );
+
+// ---- (g) per-project banners (2026-12-28) ------------------------------------
+{
+  const c = notificationCopy('session-done', 'ko', '담당 선정 기능을 배포했습니다.', 1);
+  const mac = bannerLayout(c, 'job-manager', 'darwin');
+  const win = bannerLayout(c, 'job-manager', 'win32');
+  const none = bannerLayout(c, '', 'darwin');
+  record(
+    '(g1) macOS: title / project subtitle / what the run did; elsewhere the project is the first body line; no project leaves it as it was',
+    mac.title === '나비 알림' && mac.subtitle === 'job-manager' && mac.body === '담당 선정 기능을 배포했습니다.' &&
+      win.subtitle === undefined && win.body === 'job-manager\n담당 선정 기능을 배포했습니다.' &&
+      none.subtitle === undefined && none.body === c.body,
+    `mac=${JSON.stringify(mac)} win=${JSON.stringify(win)}`,
+  );
+  record(
+    '(g2) the project crosses the bridge sanitized, like the label',
+    /project:\s*sanitizeLabel\(project\)/.test(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../electron/ipc.ts'), 'utf8')),
+    'ipc.ts notify:show',
+  );
+}
 
 // ---- (f) Settings › General › System notifications -------------------------
 const settingsSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../electron/notification-settings.ts'), 'utf8');
