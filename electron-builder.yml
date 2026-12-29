@@ -208,6 +208,8 @@ files:
   - '!shell/node_modules/onnxruntime-web/dist/ort.node*'
   - '!shell/node_modules/onnxruntime-web/dist/ort.bundle*'
   - '!shell/.next-prod/cache/**'
+  # Next's native compiler (~116 MB) is not loaded by the production server.
+  - '!shell/node_modules/@next/swc-*/**'
 
 # ---------------------------------------------------------------------------
 # asarUnpack — design §3.1
@@ -225,7 +227,7 @@ files:
 # RE-AUDITED after F1-03's trim (the audit this comment used to ask for), by
 # checking each entry against a clean `npm install` of the trimmed shell:
 #   sharp + @img       KEPT — transitive dep of next@16 (image optimisation)
-#   @next/swc-*        KEPT — Next's own native compiler
+#   @next/swc-*        DROPPED — build-time compiler, excluded in `files`
 #   node-pty           KEPT — feature-agent's Claude PTY driver still uses it
 #   fsevents           KEPT — macOS fs watching, transitive
 #   @vscode/ripgrep    KEPT — feature-agent's ollama Grep tool imports rgPath
@@ -249,7 +251,6 @@ asarUnpack:
   - 'node_modules/@transcribe-cpp/**'
   - '**/node_modules/sharp/**'
   - '**/node_modules/@img/**'
-  - '**/node_modules/@next/swc-*/**'
   - '**/node_modules/node-pty/**'
   - '**/node_modules/fsevents/**'
   - '**/node_modules/@vscode/ripgrep/**'

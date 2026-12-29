@@ -1,7 +1,7 @@
 ---
 id: naby-speed-and-delegation
 type: design
-version: 0.3.3
+version: 0.3.4
 status: active
 scope: 메시지마다 붙던 고정 지연 줄이기(MCP 연결 유지·필요할 때 연결), 참가자 답변 뒤 한 줄 마무리, 긴 위임을 백그라운드 작업으로 돌리는 방식(Claude Code의 백그라운드 에이전트를 나비에 맞춘 것)
 related:
@@ -11,7 +11,7 @@ related:
   - process-factory-principles
   - naby-activity-log
   - mcp-oauth-catalog
-updated: 2026-12-23
+updated: 2026-12-30
 ---
 
 # 나비 속도와 작업 위임
@@ -115,6 +115,12 @@ Claude Code에서는 백그라운드 에이전트가 돌면 턴이 끝나고, �
 - **R-P2 접힌 도구 묶음도 지금 하는 일을 보인다.** 진행 중인 턴의 마지막 도구 묶음은 접혀 있어도 가장 최근 호출 한 줄을 헤더 아래에 보여 준다(`MessageBubble` `tool-calls-live-peek`).
 - **R-P3 백그라운드 작업 내용은 그 작업을 띄운 대화에 보인다.** `naby_start_task`가 돌아가기 전에 작업 세션을 먼저 만들고, 결과에 `taskId`와 `childSessionId`를 담는다. 대화는 이 호출 자리에 "나비 작업" 블록을 그린다. 작업이 도는 동안 최근 세 줄을 클릭 없이 보여 주고 4초마다 다시 읽으며, 펼치면 전체 내역이 보인다. 앱을 다시 시작해 메모리에 작업이 없으면 `/api/jobs?id=&session=`이 작업 세션의 기록에서 같은 내역을 만들어 준다(자식 세션만 읽는다).
 
+## 4c. 앱 시작 때 서버 코드를 다시 컴파일하지 않는다 (0.3.4)
+
+- 내장 Next 서버는 Electron 메인 프로세스 안에서 돈다(`electron/next-server.ts`). 전에는 실행할 때마다 V8이 `next`와 셸 서버 청크를 처음부터 다시 해석했다.
+- 이제 진입점(`electron/main.ts`)이 `module.enableCompileCache()`로 Node 컴파일 캐시를 켠다(`electron/compile-cache.ts`). 캐시는 userData의 `compile-cache`에 두고, 부팅 직후와 1분 뒤 한 번씩 디스크에 쓴다. 파일 내용으로 찾기 때문에 업데이트로 바뀐 파일만 새로 쓰고, 따로 지울 것은 없다. 캐시를 쓰지 못해도 느려질 뿐 시작은 된다.
+- 격리 실측(10회 중앙값, 1.59.7 로컬 빌드): 서버 준비 656ms → 521ms, 첫 화면 1,048ms → 888ms, 입력창 1,382ms → 1,208ms. 캐시 크기는 약 7MB다.
+
 ## 5. 기록
 
 - 활동 로그에 `background_task` 종류를 더한다. 이벤트는 `started`, `continued`, `ended`다.
@@ -127,6 +133,8 @@ Claude Code에서는 백그라운드 에이전트가 돌면 턴이 끝나고, �
 - 하위 에이전트가 지시문의 발췌를 실제로 활용해 다시 읽는 시간이 줄었는지는 아직 측정하지 않았다.
 
 ## 변경 이력
+
+- 0.3.4 (2026-12-30) — §4c: 메인 프로세스에 Node 컴파일 캐시를 켜서 앱 시작이 약 13% 빨라졌다.
 
 - 0.3.3 (2026-12-24) — 역참조: YouTube 영상을 브라우저 위임 없이 읽는 도구([youtube-reading](youtube-reading.md)).
 

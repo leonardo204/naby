@@ -454,6 +454,19 @@ record(
   `setting 'false' ⇒ enabled=${!offFromStore ? 'true (WRONG)' : 'false'}; setting 'true' ⇒ enabled=${onFromStore}`,
 );
 
+// An unchanged value is not a change: re-saving it writes no row and no line.
+const beforeSame = readDay().filter((r) => (r as { key?: string }).key === 'ui.sameValueProbe').length;
+store.setSetting('ui.sameValueProbe', 'a');
+store.setSetting('ui.sameValueProbe', 'a');
+store.setSetting('ui.sameValueProbe', 'a');
+store.setSetting('ui.sameValueProbe', 'b');
+const sameLines = readDay().filter((r) => (r as { key?: string }).key === 'ui.sameValueProbe').length - beforeSame;
+record(
+  '(g3) re-saving a setting with the same value logs nothing; a real change logs once',
+  sameLines === 2 && store.getSetting('ui.sameValueProbe') === 'b',
+  `lines for a,a,a,b = ${sameLines} (want 2)`,
+);
+
 // ---------------------------------------------------------------------------
 // (h) no home named ⇒ nothing written, anywhere
 // ---------------------------------------------------------------------------

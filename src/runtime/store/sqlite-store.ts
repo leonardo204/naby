@@ -4360,6 +4360,11 @@ export class SqliteStore implements Store, SyncStore {
 
   setSetting(key: string, value: string): void {
     this.assertOpen();
+    // An unchanged value is not a change: no write, no log line. The UI re-saves
+    // some keys with the same value hundreds of times a day (the sidebar order,
+    // the usage cache), and every write also wakes the database-change watchers.
+    const current = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+    if (current?.value === value) return;
     // A settings row is a CONFIGURATION CHANGE — the answer to "it worked
     // yesterday" often enough to be worth a line each.
     //

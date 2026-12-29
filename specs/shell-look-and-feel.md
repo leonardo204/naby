@@ -2,11 +2,11 @@
 id: shell-look-and-feel
 title: 셸 룩앤필 — 프로토타입 팔레트를 토큰으로 옮긴다
 type: design
-version: 0.2.3
+version: 0.2.5
 status: review
 scope: naby 셸(cockpit)의 색·모서리·그림자·글꼴을 대화형 다중 에이전트 프로토타입(`demo/multi-agent-chat/index.html`)에 맞추는 설계. 토큰 교체, 하드코딩 상태색 이관, 표면별 모양 변경, HTML 출력 스타일 동기화, 스크린샷 검증을 다룬다. multi-agent-chat R7의 설계이고 마일스톤 MAC-M0다. 참가자 UI 자체(명단·말풍선 발언자·승인 카드의 동작)는 multi-agent-chat이 맡는다.
 related: [multi-agent-chat, settings-ia-reorg, packaging-path-resolution, mobile-ui]
-updated: 2026-12-10
+updated: 2026-12-30
 ---
 
 # 셸 룩앤필 — 프로토타입 팔레트를 토큰으로 옮긴다
@@ -149,8 +149,23 @@ Opus 에이전트가 구현했고 Fable 5.1이 스크린샷으로 확인했다. 
 
 **프로토타입과 남은 차이.** 보내기·승인 외의 기본 버튼은 그라데이션이 아니라 평면이다. 헤더 명단은 MAC-M3까지 비어 있다. 탭 작업 공간에서는 `ChatHeader`가 숨겨져 엔진 줄이 헤더 역할을 한다.
 
+## 10. 작업 중 표시의 움직임 (1.59.7)
+
+- **무한 CSS 애니메이션을 쓰지 않는다.** 애니메이션이 하나라도 돌면 Chromium이 그동안 매 프레임 화면을 다시 만든다. 답을 기다리는 몇 분 동안 말하는 아바타 2개(box-shadow)와 실행 중 점 하나가 렌더러 약 30%, GPU 약 19%를 썼다(설치본 1.59.6, 격리 실측). opacity로 바꾸면 16%, `steps()`로 바꾸면 13%였다.
+- **대신 문서마다 박자 하나를 둔다.** `useBeat`(`@cockpit/shared-ui`)가 표시가 하나라도 붙어 있는 동안만 600ms마다 `<html>`의 `data-beat`를 켜고 끈다. 말하는 아바타(`.participant-speaking`)는 테두리(outline)가, 실행 중 점(`PulseDot`, `.beat-pulse`)은 투명도가 이 박자를 따른다. 같은 조건에서 렌더러 2.6%, GPU 1.5%였다. 움직임 줄이기 설정이면 표시는 멈춰 있다.
+- 새 "작업 중" 표시도 `animate-pulse` 대신 `PulseDot`이나 `useBeat`를 쓴다. 로딩 스피너(`animate-spin`)처럼 잠깐 보이는 것은 그대로 둔다.
+
+## 11. 맞춤법 검사는 끈다 (1.59.7)
+
+- 앱 창은 `spellcheck: false`로 연다(`electron/boot.ts`). 켜 두면 OS 맞춤법 검사기가 입력창에서 글자를 칠 때마다 돌고, 사전을 렌더러 메모리에 올려 둔다. 채팅 입력창에는 빨간 밑줄이 필요 없다.
+- 줄어드는 양은 작다. 격리 실측에서 대기 중 렌더러 메모리가 89MB에서 86MB로 줄었다. 입력할 때 드는 비용은 따로 재지 않았다.
+- Chromium 기능 끄기(`disable-features`)는 넣지 않았다. 실행 중인 프로세스가 main, gpu, network, renderer 네 개뿐이라 끌 수 있는 예비 프로세스가 없었다.
+
 ## 변경 이력
 
+- 0.2.5 (2026-12-30) — §11: 앱 창의 맞춤법 검사를 끈다. Chromium 기능 끄기는 끌 프로세스가 없어 넣지 않았다.
+
+- 0.2.4 (2026-12-29) — §10: 작업 중 표시를 무한 CSS 애니메이션에서 문서당 박자 하나로 바꿨다. 답 대기 중 렌더러와 GPU CPU를 48%에서 4%로 줄인다.
 - 0.2.1 (2026-10-16) — 사용자 피드백(1.44.0 실기): 나비 말풍선을 카드로 되돌리고 나비 아바타(`NabyAvatar`)를 둔다. §5 개정.
 - 0.2.0 (2026-10-16) — §9 구현 상태(MAC-M0.1~M0.4 완료, 검증 결과, 구현 결정 4건, 남은 차이).
 - 0.1.1 (2026-10-16) — spec-guard·교정 반영: violet은 9~11만 있어 12단계를 새로 정의(§3.1, 순서 명시), `bg-primary` 중립 버튼 점검, 마일스톤 접두어 `MAC-`, status review.

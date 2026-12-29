@@ -771,6 +771,10 @@ export function createMainWindow(
       // only our own loopback UI is ever loaded in it (will-navigate + webSecurity).
       nodeIntegrationInSubFrames: true,
       webSecurity: true,
+      // Off: the OS spell checker ran on every keystroke in every text field
+      // and kept its dictionaries resident in the renderer, for red underlines
+      // the chat composer never needed (1.59.7, specs/shell-look-and-feel.md §11).
+      spellcheck: false,
       additionalArguments: [
         `--naby-session-token=${bootResult.token}`,
         `--naby-origin=${bootResult.server.origin}`,

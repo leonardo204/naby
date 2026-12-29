@@ -21,6 +21,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boot, createMainWindow, type BootResult } from './boot.js';
+import { enableServerCompileCache, flushServerCompileCache } from './compile-cache.js';
 import { installApplicationMenu } from './menu.js';
 import { installRunsFinishedReset } from './notifications.js';
 
@@ -38,6 +39,11 @@ import { installRunsFinishedReset } from './notifications.js';
 // `setName` must precede the first `app.getPath('userData')`; Electron caches
 // the resolved path.
 app.setName('Naby');
+
+// Before anything requires `next` or the shell's server chunks, so every module
+// the embedded server loads is compiled from the on-disk cache when it can be
+// (compile-cache.ts).
+enableServerCompileCache(app.getPath('userData'));
 
 type SqliteHandle = {
   prepare(sql: string): { get(): unknown };
@@ -294,6 +300,13 @@ async function start(): Promise<void> {
   installRunsFinishedReset();
 
   openWindow();
+
+  // Write the compiled server code so the next launch reuses it even if this
+  // one never reaches a clean exit. Once now (boot's modules), and once more a
+  // minute later, after the first page and API requests loaded their route
+  // chunks lazily.
+  flushServerCompileCache();
+  setTimeout(flushServerCompileCache, 60_000).unref();
 
   // F1-09. Started HERE and nowhere else — `boot()` builds the updater but does
   // not run it, so the SPIKE-04 entry that shares this boot path performs no
