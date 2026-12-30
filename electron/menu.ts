@@ -13,6 +13,7 @@
 // would take those with it.
 
 import { app, BrowserWindow, Menu } from 'electron';
+import { saveMemoryReport } from './memory-report-dialog.js';
 import { buildAppMenuTemplate } from './menu-template.js';
 
 export type InstallMenuOptions = {
@@ -39,6 +40,8 @@ export function installApplicationMenu(opts: InstallMenuOptions = {}): void {
       win?.webContents.send('app-menu:open-settings');
     },
     onOpenInBrowser: opts.onOpenInBrowser,
+    onSaveMemoryReport: () =>
+      void saveMemoryReport(BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]),
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

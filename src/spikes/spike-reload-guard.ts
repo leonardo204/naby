@@ -259,6 +259,20 @@ function main(): void {
       `found=${!!item} accelerator=${String(item?.accelerator)} opened=${opened}`,
     );
   }
+  // -- (g4) Save Memory Report (memory-report.ts) ----------------------------
+  for (const isMac of [true, false]) {
+    let saved = 0;
+    const view = buildAppMenuTemplate({ isMac, allowReload: false, onSaveMemoryReport: () => { saved += 1; } }).find(
+      (i) => i.label === 'View',
+    );
+    const item = (Array.isArray(view?.submenu) ? view.submenu : []).find((i) => i.label === 'Save Memory Report…');
+    (item?.click as (() => void) | undefined)?.();
+    record(
+      `(g4) ${isMac ? 'macOS' : 'Windows/Linux'} View menu has Save Memory Report, accelerator-less, and it calls through`,
+      !!item && item.accelerator === undefined && saved === 1,
+      `found=${!!item} saved=${saved}`,
+    );
+  }
   record(
     '(g2) the macOS app menu keeps About / Hide / Quit',
     ['about', 'hide', 'quit'].every((r) => rolesIn(buildAppMenuTemplate({ isMac: true, allowReload: false }).slice(0, 1)).includes(r)),

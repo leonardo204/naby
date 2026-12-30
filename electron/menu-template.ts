@@ -55,10 +55,12 @@ export type MenuTemplateOptions = {
   onOpenSettings?: () => void;
   /** browser-access R1: open this machine's default browser on naby. */
   onOpenInBrowser?: () => void;
+  /** View → write the memory report (memory-report.ts). */
+  onSaveMemoryReport?: () => void;
 };
 
 export function buildAppMenuTemplate(opts: MenuTemplateOptions): MenuItemConstructorOptions[] {
-  const { isMac, allowReload, onOpenSettings, onOpenInBrowser } = opts;
+  const { isMac, allowReload, onOpenSettings, onOpenInBrowser, onSaveMemoryReport } = opts;
   const settingsItem: MenuItemConstructorOptions = {
     label: isMac ? 'Settings…' : 'Settings',
     accelerator: 'CmdOrCtrl+,',
@@ -133,6 +135,7 @@ export function buildAppMenuTemplate(opts: MenuTemplateOptions): MenuItemConstru
             ]
           : []),
         { role: 'toggleDevTools' },
+        { label: 'Save Memory Report…', click: () => onSaveMemoryReport?.() },
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },

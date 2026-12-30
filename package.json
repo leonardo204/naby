@@ -1,6 +1,6 @@
 {
   "name": "naby",
-  "version": "1.59.7",
+  "version": "1.59.8",
   "private": true,
   "type": "module",
   "description": "Personalized persona agent desktop app",
@@ -56,6 +56,7 @@
     "spike:pin-order": "tsx src/spikes/spike-pin-order.ts",
     "spike:skill": "tsx src/spikes/spike-skill-inject.ts",
     "spike:chatgpt": "tsx src/spikes/spike-chatgpt-oauth.ts",
+    "spike:memory-report": "tsx src/spikes/spike-memory-report.ts",
     "spike:reload-guard": "tsx src/spikes/spike-reload-guard.ts",
     "spike:window-state": "tsx src/spikes/spike-window-state.ts",
     "spike:whats-new": "tsx src/spikes/spike-whats-new.ts",

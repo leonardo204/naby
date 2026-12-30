@@ -29,6 +29,42 @@
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
+// ---------------------------------------------------------------------------
+// Subscriptions die with the frame that made them
+// ---------------------------------------------------------------------------
+//
+// This preload also runs in every same-origin SUBFRAME (`nodeIntegrationInSub
+// Frames`), and the project iframes subscribe through it (speech events, update
+// status, the Settings menu item). The renderer's `ipcRenderer` outlives any
+// one iframe, and removing an iframe does NOT run its React effect cleanups — so
+// an `ipcRenderer.on` listener whose callback came from that iframe stayed on
+// the emitter after the iframe was gone, and through that callback held the
+// iframe's whole JS realm: about 16MB each, measured on 1.59.7 once the
+// workspace started unmounting project iframes it no longer shows.
+//
+// So every listener added here is recorded, and the frame's `pagehide` (which
+// does fire when an iframe is removed) takes them all off. The unsubscriber
+// handed to the page still works and is idempotent with this.
+const frameSubscriptions = new Set<() => void>();
+
+function subscribe(channel: string, listener: Parameters<typeof ipcRenderer.on>[1]): () => void {
+  ipcRenderer.on(channel, listener);
+  const off = (): void => {
+    if (!frameSubscriptions.delete(off)) return;
+    ipcRenderer.off(channel, listener);
+  };
+  frameSubscriptions.add(off);
+  return off;
+}
+
+type PageHideTarget = { addEventListener?: (type: 'pagehide', fn: (event: { persisted?: boolean }) => void) => void };
+(globalThis as unknown as PageHideTarget).addEventListener?.('pagehide', (event) => {
+  // A page kept in the back/forward cache comes back with its listeners intact;
+  // only a document that is really going away lets go of them.
+  if (event.persisted) return;
+  for (const off of [...frameSubscriptions]) off();
+});
+
 const TOKEN_HEADER = 'x-naby-session-token';
 const TOKEN_PREFIX = '--naby-session-token=';
 const ORIGIN_PREFIX = '--naby-origin=';
@@ -251,10 +287,7 @@ const updates = {
     const wrapped = (_event: unknown, status: UpdateStatus): void => {
       fn(status);
     };
-    ipcRenderer.on('update:status', wrapped);
-    return () => {
-      ipcRenderer.off('update:status', wrapped);
-    };
+    return subscribe('update:status', wrapped);
   },
 };
 
@@ -445,10 +478,7 @@ const appMenu = {
     const wrapped = (): void => {
       fn();
     };
-    ipcRenderer.on('app-menu:open-settings', wrapped);
-    return () => {
-      ipcRenderer.off('app-menu:open-settings', wrapped);
-    };
+    return subscribe('app-menu:open-settings', wrapped);
   },
 };
 
@@ -483,14 +513,12 @@ const speech = {
     const wrapped = (_e: unknown, payload: unknown): void => {
       fn(payload);
     };
-    ipcRenderer.on('speech:event', wrapped);
+    const off = subscribe('speech:event', wrapped);
     // Tell main THIS frame listens: events go only to frames that asked, never
     // to a same-origin frame without this preload (which logs an ipcNative error
     // per message — twelve a second while recording).
     ipcRenderer.send('speech:subscribe');
-    return () => {
-      ipcRenderer.off('speech:event', wrapped);
-    };
+    return off;
   },
 };
 
