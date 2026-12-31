@@ -2,11 +2,11 @@
 id: memory-pages
 title: 기억 문서 — 기억을 주제별 문서와 일지로 묶어 사용자가 직접 관리한다
 type: design
-version: 0.11.5
+version: 0.11.6
 status: active
 scope: 지금의 사실 단위 기억(memory_items)을 그대로 두고, 그 위에 주제 문서·날짜별 일지·매 턴 읽는 요약 문서 둘·분류 규칙을 더하는 설계. 정본은 app.db에 둔다(2026-12-04 사용자 결정, A안). 모든 기억 변경의 수정 이력과 되돌리기, 설정 › 기억의 트리 화면과 문서 편집기, 기억 작업 세션의 새 작업(분류·일지), 주입 방식의 변경, 기존 기억 734개의 이전, Markdown 내보내기·들여오기, 조직 범위 문서, Aside 기억 가져오기, 의미 검색(로컬 임베딩)을 다룬다. 쓰기 게이트·근거 규칙·모델 검수·단계(단기·장기·고정)·보존 기간은 바꾸지 않는다.
 related: [memory-tiers, memory-worker, memory-auto-apply, user-instructions, phase-1_5-memory-contracts, phase-3-memory-hygiene, phase-3-continuous-learning, cross-project-context, settings-ia-reorg, multi-agent-chat, org-harness-sync, browser-access, teams-graph]
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
 # 기억 문서
@@ -570,6 +570,8 @@ MP-M1과 M2만 끝나도 사용자는 지금의 기억을 문서 단위로 보�
 - naby 기억 수치 — `~/.naby/app.db` 읽기 전용 조회(2026-12-04): 보관·대체되지 않은 기억 734개, 값 합계 97,379자.
 
 ## 변경 이력
+
+- 0.11.6 (2026-12-31) — R55a: 주기적으로 도는 작업은 할 일이 있을 때만 모델을 올린다. Teams 확인(기본 2분마다)이 모델 이름을 알아내려고 매번 한 글자를 임베딩해서, 할 일이 없어도 5분 규칙이 작동하지 못하고 약 500MB가 하루 종일 남아 있었다. 이제 `usableEmbeddingModelId()`로 모델을 올리지 않고 이름만 확인한다.
 
 - 0.11.5 (2026-12-29) — R55a: 임베딩 모델을 앱 서버 프로세스의 worker thread로 옮기고, 5분 동안 쓰지 않으면 내린다. 쉬는 동안 메인 프로세스에 상주하던 약 700MB를 돌려주고, 이벤트 루프 막힘을 없앤다.
 - 0.11.4 (2026-12-17) — 역참조: R58a 상태 표시가 설정 › AI 모델의 "임베딩 모델" 절로 옮겨 갔다. 기억 칸에는 배지와 바로 가기 버튼이 남는다(settings-ia-reorg §3.8).
